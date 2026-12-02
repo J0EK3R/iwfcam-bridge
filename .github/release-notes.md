@@ -13,7 +13,7 @@ Tested: gofmt clean, go vet, unit/integration tests with the race detector passe
 Quick install:
 
 ```sh
-curl -L -o /usr/local/bin/iwfcam-bridge https://github.com/@REPO@/releases/download/@TAG@/iwfcam-bridge-linux-amd64
+curl -fL -o /usr/local/bin/iwfcam-bridge https://github.com/@REPO@/releases/download/@TAG@/iwfcam-bridge-linux-amd64
 chmod +x /usr/local/bin/iwfcam-bridge
 iwfcam-bridge --version
 # go2rtc stream:
