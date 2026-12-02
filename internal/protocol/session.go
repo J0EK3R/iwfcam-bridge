@@ -48,14 +48,17 @@ type Stats struct {
 
 // Config configures a session.
 type Config struct {
-	IP         netip.Addr // camera address (invalid: search by broadcast)
-	UID        string     // optional UID filter for broadcast searches
-	Password   string     // camera password
-	PlainOnly  bool       // never send the hashed password form
-	Audio      bool       // request audio as well as video
-	NoTimeSync bool       // do not set the camera clock
-	SearchPort int        // UDP port of the search service (default 10104)
-	Broadcast  string     // broadcast address of the search (default 255.255.255.255)
+	IP       netip.Addr // camera address (invalid: search by broadcast)
+	UID      string     // optional UID filter for broadcast searches
+	Password string     // camera password (used when Passwords is empty)
+	// Passwords, when non-empty, lists the candidates tried in this order during
+	// login instead of Password (see session.login for the exact attempt order).
+	Passwords  []string
+	PlainOnly  bool   // never send the hashed password form
+	Audio      bool   // request audio as well as video
+	NoTimeSync bool   // do not set the camera clock
+	SearchPort int    // UDP port of the search service (default 10104)
+	Broadcast  string // broadcast address of the search (default 255.255.255.255)
 	// Timeouts; zero values select the defaults in brackets.
 	SearchTimeout time.Duration // [5 s]
 	LoginInterval time.Duration // login request resend interval, three tries [1 s]
@@ -89,10 +92,21 @@ func (c Config) withDefaults() Config {
 
 // Result describes a finished session.
 type Result struct {
-	Camera   Camera
-	Session  uint32
+	Camera  Camera
+	Session uint32
+	// Password is the candidate the camera accepted (valid when Session != 0);
+	// the caller can narrow later logins down to it.
+	Password string
 	LiveFor  time.Duration // how long the stream was running (0 if it never started)
 	LastAddr netip.AddrPort
+}
+
+// passwordCandidates returns the passwords to try, in order.
+func (c Config) passwordCandidates() []string {
+	if len(c.Passwords) > 0 {
+		return c.Passwords
+	}
+	return []string{c.Password}
 }
 
 // loginAttempts is how often the login request is sent per password form.
@@ -103,8 +117,10 @@ const loginAttempts = 3
 // ErrLoginTimeout, ErrSilence, a socket error or a handler error).
 func Run(ctx context.Context, cfg Config, h Handler) (Result, error) {
 	cfg = cfg.withDefaults()
-	if len(cfg.Password) > MaxPasswordLen {
-		return Result{}, ErrPasswordTooLong
+	for _, pw := range cfg.passwordCandidates() {
+		if len(pw) > MaxPasswordLen {
+			return Result{}, ErrPasswordTooLong
+		}
 	}
 	log := cfg.Logger
 	var res Result
@@ -132,11 +148,11 @@ func Run(ctx context.Context, cfg Config, h Handler) (Result, error) {
 		camAddr = netip.AddrPortFrom(cfg.IP, cam.Port)
 	}
 	s := &session{cfg: cfg, conn: conn, cam: camAddr, h: h, log: log, info: cam}
-	sid, err := s.login(ctx)
+	sid, usedPw, err := s.login(ctx)
 	if err != nil {
 		return res, ignoreCancel(ctx, err)
 	}
-	res.Session = sid
+	res.Session, res.Password = sid, usedPw
 	s.id = sid
 	log.Info("logged in", "session", sid)
 
@@ -182,33 +198,46 @@ func (s *session) send(b []byte) error {
 	return err
 }
 
-// login performs the login handshake: hashed password first, plain text as a
-// fallback when the camera rejects it with "wrong password".
-func (s *session) login(ctx context.Context) (uint32, error) {
+// login performs the login handshake and returns the session id and the
+// accepted password candidate.
+//
+// Attempt order (one wrong-password answer ends one attempt immediately):
+// for every candidate in cfg.passwordCandidates() in the given order, first the
+// hashed form, then the plain form (only the plain form with PlainOnly).
+// Without a configured password the candidates are "8888", "": the order is
+// 8888 hashed, 8888 plain, empty hashed, empty plain, so one full round is at
+// most 4 attempts (2 for a single explicit password). ErrAuth is returned only
+// after every attempt was rejected; any other error ends the login at once.
+func (s *session) login(ctx context.Context) (uint32, string, error) {
 	forms := []bool{true, false}
 	if s.cfg.PlainOnly {
 		forms = []bool{false}
 	}
 	localIP, err := localAddrFor(s.cam.Addr())
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
-	for _, hashed := range forms {
-		pw, err := PasswordField(s.cfg.Password, hashed)
-		if err != nil {
-			return 0, err
+	for _, candidate := range s.cfg.passwordCandidates() {
+		for _, hashed := range forms {
+			pw, err := PasswordField(candidate, hashed)
+			if err != nil {
+				return 0, "", err
+			}
+			req := BuildLoginRequest(LoginRequest{
+				ID1: s.info.ID1, ID2: s.info.ID2, LocalIP: localIP,
+				LocalPort: uint16(s.conn.LocalAddr().(*net.UDPAddr).Port), Password: pw,
+			})
+			sid, err := s.loginOnce(ctx, req)
+			if err == nil {
+				return sid, candidate, nil
+			}
+			if !errors.Is(err, ErrAuth) {
+				return 0, "", err
+			}
+			s.log.Warn("password rejected", "hashed", hashed)
 		}
-		req := BuildLoginRequest(LoginRequest{
-			ID1: s.info.ID1, ID2: s.info.ID2, LocalIP: localIP,
-			LocalPort: uint16(s.conn.LocalAddr().(*net.UDPAddr).Port), Password: pw,
-		})
-		sid, err := s.loginOnce(ctx, req)
-		if !errors.Is(err, ErrAuth) {
-			return sid, err
-		}
-		s.log.Warn("password rejected", "hashed", hashed)
 	}
-	return 0, ErrAuth
+	return 0, "", ErrAuth
 }
 
 // loginOnce sends the login request up to loginAttempts times and waits for the

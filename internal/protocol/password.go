@@ -19,6 +19,9 @@ const PasswordFieldLen = 16
 // form is always short enough.
 const MaxPasswordLen = PasswordFieldLen - 1
 
+// DefaultCameraPassword is the factory password of the cameras.
+const DefaultCameraPassword = "8888"
+
 // ErrPasswordTooLong is returned for passwords that do not fit the login field.
 var ErrPasswordTooLong = errors.New("password longer than 15 bytes")
 

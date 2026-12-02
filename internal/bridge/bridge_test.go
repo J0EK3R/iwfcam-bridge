@@ -243,3 +243,49 @@ func TestConverterDropsGarbage(t *testing.T) {
 		t.Errorf("sink got %d video and %d audio", v, a)
 	}
 }
+
+// candidateConfig is bridgeConfig without a configured password: the 8888 / empty candidates.
+func candidateConfig(cam *fakecam.Cam, sink *recSink) Config {
+	c := bridgeConfig(cam, "", sink)
+	c.Session.Passwords = []string{protocol.DefaultCameraPassword, ""}
+	return c
+}
+
+// TestBridgeDefaultPasswordCandidates covers a camera that still uses 8888 and one
+// with an empty password: both are found, and after a reconnect only the
+// accepted candidate is sent.
+func TestBridgeDefaultPasswordCandidates(t *testing.T) {
+	for _, pw := range []string{"8888", ""} {
+		cam := newCam(t, fakecam.Config{Password: pw, AcceptHashed: true, AcceptPlain: true})
+		sink := &recSink{}
+		stop := startBridge(t, candidateConfig(cam, sink))
+		waitFor(t, "frames", func() bool { v, _ := sink.counts(); return v >= 3 })
+		before := len(cam.SeenPasswords())
+		if err := cam.Reboot(); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "relogin", func() bool { return len(cam.SeenPasswords()) > before })
+		if err := stop(); err != nil {
+			t.Fatal(err)
+		}
+		// After the reboot only the accepted candidate (hashed or plain form) may be sent.
+		for _, f := range cam.SeenPasswords()[before:] {
+			if f != pw && f != protocol.HashedPassword(pw) {
+				t.Errorf("pw %q: unexpected login field %q after success", pw, f)
+			}
+		}
+	}
+}
+
+// TestBridgeDefaultCandidatesFatal: a camera with another password is fatal only
+// after 3 rounds of 4 attempts (8888 hashed/plain, empty hashed/plain).
+func TestBridgeDefaultCandidatesFatal(t *testing.T) {
+	cam := newCam(t, fakecam.Config{Password: "other", AcceptHashed: true, AcceptPlain: true})
+	err := Run(context.Background(), candidateConfig(cam, &recSink{}))
+	if !errors.Is(err, ErrTooManyAuthFailures) {
+		t.Fatalf("err = %v", err)
+	}
+	if n := len(cam.SeenPasswords()); n != 12 {
+		t.Errorf("login requests = %d, want 12 (3 rounds x 4)", n)
+	}
+}

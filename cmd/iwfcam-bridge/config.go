@@ -22,6 +22,7 @@ type Config struct {
 	IP               netip.Addr    // camera address; invalid = search by broadcast
 	UID              string        // optional UID filter for broadcast searches
 	Password         string        // camera password (flag or IWFCAM_PASSWORD)
+	PasswordSet      bool          // a password was configured (flag, file or IWFCAM_PASSWORD*, even if empty)
 	PasswordFromFlag bool          // true when given on the command line (visible in ps)
 	PasswordFile     string        // file holding the password (first line)
 	PlainPassword    bool          // send the password unhashed only
@@ -42,7 +43,10 @@ var errUsage = errors.New("invalid arguments")
 
 // parseConfig parses args (without the program name). getenv looks up
 // environment variables. Usage and flag errors are written to out.
-func parseConfig(args []string, getenv func(string) string, out io.Writer) (Config, error) {
+// lookup reports whether a variable is set, so that an explicitly empty
+// IWFCAM_PASSWORD counts as "configured" (os.LookupEnv semantics).
+func parseConfig(args []string, lookup func(string) (string, bool), out io.Writer) (Config, error) {
+	getenv := func(key string) string { v, _ := lookup(key); return v }
 	var c Config
 	fs := flag.NewFlagSet("iwfcam-bridge", flag.ContinueOnError)
 	fs.SetOutput(out)
@@ -56,7 +60,7 @@ func parseConfig(args []string, getenv func(string) string, out io.Writer) (Conf
 	}
 	ip := fs.String("ip", envStr("IWFCAM_IP", ""), "camera IPv4 address (empty: search by broadcast) [env IWFCAM_IP]")
 	fs.StringVar(&c.UID, "uid", envStr("IWFCAM_UID", ""), "camera UID filter for broadcast search [env IWFCAM_UID]")
-	fs.StringVar(&c.Password, "password", getenv("IWFCAM_PASSWORD"), "camera password; prefer the environment variable IWFCAM_PASSWORD")
+	fs.StringVar(&c.Password, "password", getenv("IWFCAM_PASSWORD"), "camera password; prefer the environment variable IWFCAM_PASSWORD (none at all: try 8888, then empty)")
 	fs.StringVar(&c.PasswordFile, "password-file", getenv("IWFCAM_PASSWORD_FILE"), "read the password from the first line of this file [env IWFCAM_PASSWORD_FILE]")
 	fs.BoolVar(&c.PlainPassword, "plain-password", false, "send the password as plain text only (default: hashed, plain as fallback)")
 	fs.StringVar(&c.Output, "output", "", "rtsp://... URL to publish to (go2rtc: {output}) or - for raw MJPEG on stdout (video only)")
@@ -76,8 +80,13 @@ func parseConfig(args []string, getenv func(string) string, out io.Writer) (Conf
 	fs.Visit(func(f *flag.Flag) { // note whether the password was typed on the command line
 		if f.Name == "password" {
 			c.PasswordFromFlag = true
+			c.PasswordSet = true
 		}
 	})
+	// Configured through the environment (even an empty value) or a password file.
+	if _, ok := lookup("IWFCAM_PASSWORD"); ok || c.PasswordFile != "" {
+		c.PasswordSet = true
+	}
 	if c.ShowVersion {
 		return c, nil
 	}

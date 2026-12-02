@@ -12,8 +12,11 @@ import (
 	"iwfcam-bridge/internal/protocol"
 )
 
-// env returns a getenv function backed by a map.
-func env(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+// env returns a LookupEnv-style function backed by a map (a key present with an
+// empty value counts as set).
+func env(m map[string]string) func(string) (string, bool) {
+	return func(k string) (string, bool) { v, ok := m[k]; return v, ok }
+}
 
 func TestParseConfigDefaultsAndEnv(t *testing.T) {
 	c, err := parseConfig([]string{"--output", "rtsp://127.0.0.1:8554/cam"},
@@ -98,5 +101,41 @@ func TestResolvePassword(t *testing.T) {
 	c = parse([]string{"--password", strings.Repeat("a", 16)}, nil)
 	if err := c.resolvePassword(read); !errors.Is(err, protocol.ErrPasswordTooLong) {
 		t.Errorf("long password: %v", err)
+	}
+}
+
+// TestPasswordSetDetection checks when a password counts as configured: only
+// "nothing at all" enables the 8888/empty candidates; explicit empty is explicit.
+func TestPasswordSetDetection(t *testing.T) {
+	base := []string{"--ip", "192.0.2.1", "--output", "-"}
+	cases := []struct {
+		name string
+		args []string
+		env  map[string]string
+		want bool
+	}{
+		{"nothing", nil, nil, false},
+		{"env password", nil, map[string]string{"IWFCAM_PASSWORD": "pw"}, true},
+		{"env explicit empty", nil, map[string]string{"IWFCAM_PASSWORD": ""}, true},
+		{"flag", []string{"--password", "pw"}, nil, true},
+		{"flag explicit empty", []string{"--password", ""}, nil, true},
+		{"password file flag", []string{"--password-file", "/p"}, nil, true},
+		{"password file env", nil, map[string]string{"IWFCAM_PASSWORD_FILE": "/p"}, true},
+	}
+	for _, tc := range cases {
+		c, err := parseConfig(append(append([]string{}, base...), tc.args...), env(tc.env), &bytes.Buffer{})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if c.PasswordSet != tc.want {
+			t.Errorf("%s: PasswordSet = %v, want %v", tc.name, c.PasswordSet, tc.want)
+		}
+		got := sessionConfig(c).Passwords
+		if tc.want && got != nil {
+			t.Errorf("%s: explicit password must stay a single candidate, got %q", tc.name, got)
+		}
+		if !tc.want && (len(got) != 2 || got[0] != "8888" || got[1] != "") {
+			t.Errorf("%s: candidates = %q, want [8888 \"\"]", tc.name, got)
+		}
 	}
 }

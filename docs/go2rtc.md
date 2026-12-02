@@ -157,7 +157,7 @@ iwfcam-bridge --ip <camera> --output <rtsp-url | ->  [options]
 |---|---|---|---|
 | `--ip` | `IWFCAM_IP` | | Camera IPv4 address. Without it the bridge searches by broadcast and needs `--uid`. |
 | `--uid` | `IWFCAM_UID` | | Camera UID (broadcast search filter). |
-| `--password` | `IWFCAM_PASSWORD` | empty password | Camera password. Visible in `ps`; prefer the environment. |
+| `--password` | `IWFCAM_PASSWORD` | none: `8888`, then empty | Camera password. Visible in `ps`; prefer the environment. An explicitly empty value is a configured (empty) password. |
 | `--password-file` | `IWFCAM_PASSWORD_FILE` | | Read the password from the first line of a file. |
 | `--plain-password` | | off | Send the password as plain text only (default: hashed, plain as fallback). |
 | `--output` | | required | `rtsp://...` (go2rtc: `{output}`) or `-` for raw MJPEG on stdout (video only). |
@@ -168,6 +168,13 @@ iwfcam-bridge --ip <camera> --output <rtsp-url | ->  [options]
 | `--no-time-sync` | | off | Do not set the camera clock on login. |
 | `--log-level` | `IWFCAM_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error`. Logs go to stderr. |
 | `--version` | | | Print the version. |
+
+Password candidates: if no password is configured at all (no `--password`, no password file, `IWFCAM_PASSWORD`
+not set), the bridge first tries the factory default `8888` and, when the camera answers "wrong password", the
+empty password. It logs a warning when `8888` worked and an info when the empty password worked, and then uses only
+that candidate for reconnects. Any configured password, including an explicitly empty one (`IWFCAM_PASSWORD=`),
+is the only candidate. Attempt order: `8888` hashed, `8888` plain, empty hashed, empty plain (at most 4 login
+attempts per round, 2 with a configured password); the bridge gives up after 3 rounds in which every attempt was rejected.
 
 Precedence: command line, then environment, then default (`--password` beats `--password-file` beats
 `IWFCAM_PASSWORD`). Exit codes: 0 clean stop, 1 runtime error, 2 configuration or login error.
@@ -180,7 +187,7 @@ Without `{output}` go2rtc reads the process's stdout instead. `--output -` write
 - **Camera restarts or Wi-Fi drops:** the bridge searches again (the session port changes on every camera
   restart), logs in and carries on with a growing pause between attempts (1 s ... 30 s). The picture stalls
   meanwhile; allow up to about 15 s after the camera is back.
-- **Wrong password:** the camera answers with "wrong password". After three rejected logins the bridge exits
+- **Wrong password:** the camera answers with "wrong password". After three rounds of rejected logins (all candidates tried) the bridge exits
   with code 2 and does not try again. go2rtc starts it again on the next request, so fix the password
   promptly to avoid repeated attempts.
 - **No picture, log says "camera not found":** wrong `--ip`, camera asleep (disable sleep mode), or the camera

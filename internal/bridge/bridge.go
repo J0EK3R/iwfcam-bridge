@@ -78,6 +78,9 @@ func Run(ctx context.Context, cfg Config) error {
 	for ctx.Err() == nil {
 		conv.newSession()
 		res, err := protocol.Run(ctx, cfg.Session, conv)
+		if res.Session != 0 {
+			cfg.Session.Passwords = rememberPassword(log, cfg.Session.Passwords, res.Password)
+		}
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -103,6 +106,25 @@ func Run(ctx context.Context, cfg Config) error {
 		}
 	}
 	return nil
+}
+
+// rememberPassword is called after a successful login. When several password
+// candidates were configured (no password given by the user) it logs which one
+// worked and returns only that one, so reconnects do not try the others again.
+// With a single candidate the list is returned unchanged.
+func rememberPassword(log *slog.Logger, candidates []string, used string) []string {
+	if len(candidates) < 2 {
+		return candidates
+	}
+	switch used {
+	case protocol.DefaultCameraPassword:
+		log.Warn("camera accepted the factory default password 8888; set a password in the camera app")
+	case "":
+		log.Info("camera accepted the empty password")
+	default:
+		log.Info("camera accepted a candidate password")
+	}
+	return []string{used}
 }
 
 // fatalError returns err when it must end the bridge, nil when the camera

@@ -25,11 +25,11 @@ func TestRunStdoutAgainstFakeCamera(t *testing.T) {
 	done := make(chan int, 1)
 	args := []string{"--ip", "127.0.0.1", "--output", "-", "--audio=false", "--search-port", strconv.Itoa(cam.SearchPort()), "--broadcast", "127.0.0.1"}
 	go func() {
-		done <- run(ctx, args, func(k string) string {
+		done <- run(ctx, args, func(k string) (string, bool) {
 			if k == "IWFCAM_PASSWORD" {
-				return "s3cr3t-pw"
+				return "s3cr3t-pw", true
 			}
-			return ""
+			return "", false
 		}, &stdout, &stderr)
 	}()
 	time.Sleep(600 * time.Millisecond)
@@ -60,7 +60,7 @@ func TestRunStdoutAgainstFakeCamera(t *testing.T) {
 // TestRunConfigErrorExitCode returns 2 for bad arguments.
 func TestRunConfigErrorExitCode(t *testing.T) {
 	var out, errb bytes.Buffer
-	if code := run(context.Background(), []string{"--ip", "192.0.2.1"}, func(string) string { return "" }, &out, &errb); code != exitConfig {
+	if code := run(context.Background(), []string{"--ip", "192.0.2.1"}, func(string) (string, bool) { return "", false }, &out, &errb); code != exitConfig {
 		t.Errorf("exit code = %d, want %d", code, exitConfig)
 	}
 	if out.Len() != 0 {

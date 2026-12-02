@@ -73,7 +73,8 @@ JSHash: h = 0x4E67C6A7;             for each byte c: h ^= (h<<5) + c + (h>>2)
 | `Esn8110!@#$` | `\ta922206711a3` |
 
 The tested camera accepts the hashed form of its password (the factory default is `8888`) and rejected a
-wrong password with result 3. The bridge sends the hashed form first and falls back to plain text once.
+wrong password with result 3. The bridge sends the hashed form first and falls back to plain text once. Without a configured password it
+repeats this for `8888` and then for the empty password.
 
 ## Session records ("2TEG")
 

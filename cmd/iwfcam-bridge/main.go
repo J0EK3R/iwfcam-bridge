@@ -35,14 +35,14 @@ func main() {
 	// write error so that the camera session is closed properly.
 	ignoreSIGPIPE()
 	ctx, stop := signal.NotifyContext(context.Background(), stopSignals...)
-	code := run(ctx, os.Args[1:], os.Getenv, os.Stdout, os.Stderr)
+	code := run(ctx, os.Args[1:], os.LookupEnv, os.Stdout, os.Stderr)
 	stop()
 	os.Exit(code)
 }
 
 // run is main without process globals: it returns the exit code.
-func run(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
-	cfg, err := parseConfig(args, getenv, stderr)
+func run(ctx context.Context, args []string, lookup func(string) (string, bool), stdout, stderr io.Writer) int {
+	cfg, err := parseConfig(args, lookup, stderr)
 	if err != nil {
 		if !errors.Is(err, errUsage) { // flag already printed its own message
 			fmt.Fprintln(stderr, "iwfcam-bridge:", err)
@@ -59,6 +59,9 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	}
 	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: cfg.LogLevel}))
 	log.Info("starting", "version", version, "ip", cfg.IP, "output_mode", outputMode(cfg.Output), "audio", cfg.Audio)
+	if !cfg.PasswordSet {
+		log.Info("no password configured, trying the camera default 8888 first, then the empty password")
+	}
 	if cfg.PasswordFromFlag {
 		log.Warn("password given on the command line is visible in the process list; prefer IWFCAM_PASSWORD")
 	}
@@ -102,8 +105,13 @@ func newSink(cfg Config, stdout io.Writer, log *slog.Logger) (output.Sink, error
 
 // sessionConfig maps the command line settings to the protocol session.
 func sessionConfig(cfg Config) protocol.Config {
+	// Without any configured password try the factory default, then the empty one.
+	var candidates []string
+	if !cfg.PasswordSet {
+		candidates = []string{protocol.DefaultCameraPassword, ""}
+	}
 	return protocol.Config{
-		IP: cfg.IP, UID: cfg.UID, Password: cfg.Password, PlainOnly: cfg.PlainPassword,
+		IP: cfg.IP, UID: cfg.UID, Password: cfg.Password, Passwords: candidates, PlainOnly: cfg.PlainPassword,
 		Audio: cfg.Audio, NoTimeSync: cfg.NoTimeSync, SearchPort: cfg.SearchPort,
 		Broadcast: cfg.Broadcast, SearchTimeout: cfg.SearchTimeout,
 		Heartbeat: cfg.Heartbeat, Silence: cfg.Silence,
