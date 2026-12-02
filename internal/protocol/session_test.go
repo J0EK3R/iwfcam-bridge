@@ -285,5 +285,5 @@ func TestSessionHandlerErrorEndsRun(t *testing.T) {
 		t.Errorf("err = %v, want the handler error", err)
 	}
 	// The stream was still switched off.
-	waitFor(t, "live off", func() bool { _, _, _, m, _ := cam.Snapshot(); return m[len(m)-1] == 0 })
+	waitFor(t, "live off", func() bool { _, _, _, m, _ := cam.Snapshot(); return len(m) > 0 && m[len(m)-1] == 0 })
 }

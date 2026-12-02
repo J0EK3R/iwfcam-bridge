@@ -52,9 +52,15 @@ func TestRunStdoutAgainstFakeCamera(t *testing.T) {
 	if bytes.Contains(stderr.Bytes(), []byte("s3cr3t-pw")) {
 		t.Error("password leaked into the log")
 	}
-	if _, _, _, masks, _ := cam.Snapshot(); masks[len(masks)-1] != 0 {
-		t.Errorf("stream not switched off, masks %v", masks)
+	// The fake camera records the live-off datagram on its own goroutine, so
+	// poll (max 3 s) instead of reading right after run() returned.
+	var masks []uint32
+	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		if _, _, _, masks, _ = cam.Snapshot(); len(masks) > 0 && masks[len(masks)-1] == 0 {
+			return
+		}
 	}
+	t.Errorf("stream not switched off, masks %v", masks)
 }
 
 // TestRunConfigErrorExitCode returns 2 for bad arguments.
