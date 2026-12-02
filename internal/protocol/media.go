@@ -89,7 +89,11 @@ func parseVideo(rec []byte) (*VideoFragment, error) {
 		FrameID: binary.LittleEndian.Uint16(rec[offVideoFrameID:]),
 		Index:   binary.LittleEndian.Uint16(rec[offVideoIndex:]),
 	}
-	chunk := int(binary.LittleEndian.Uint32(rec[offVideoChunk:]))
+	chunk32 := binary.LittleEndian.Uint32(rec[offVideoChunk:])
+	if chunk32 > maxChunkLen { // check before converting: int may be 32 bit wide
+		return nil, ErrShortPacket
+	}
+	chunk := int(chunk32)
 	start := offVideoHeader
 	if f.Index == 0 {
 		if len(rec) < offVideoHeader+frameHeaderLen {
@@ -105,7 +109,7 @@ func parseVideo(rec []byte) (*VideoFragment, error) {
 		}
 		start += frameHeaderLen
 	}
-	if chunk > maxChunkLen || start+chunk > len(rec) {
+	if start+chunk > len(rec) {
 		return nil, ErrShortPacket
 	}
 	f.Data = rec[start : start+chunk]

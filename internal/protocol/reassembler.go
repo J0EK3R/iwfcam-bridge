@@ -66,7 +66,9 @@ func idNewer(a, b uint16) bool { return int16(a-b) > 0 }
 func (r *Reassembler) Add(f *VideoFragment, now time.Time) *Frame {
 	r.Expire(now)
 	if r.wasCompleted(f.FrameID) {
-		return nil // late duplicate of a frame that is already delivered
+		// Late duplicate of a frame that is already delivered. It is not ACKed
+		// again: a lost ACK is never repeated (this worked on the real camera).
+		return nil
 	}
 	if f.Header != nil && (f.Header.Count == 0 || f.Header.Count > maxFragments ||
 		f.Header.Length == 0 || f.Header.Length > maxFrameLen) {

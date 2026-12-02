@@ -49,7 +49,7 @@ func TestRunStdoutAgainstFakeCamera(t *testing.T) {
 	if !bytes.HasSuffix(out, []byte{0xFF, 0xD9}) {
 		t.Error("stdout does not end with a complete JPEG")
 	}
-	if bytes.Contains(stderr.Bytes(), []byte("s3cr3t-pw")) && bytes.Contains(stderr.Bytes(), []byte("password=pw")) {
+	if bytes.Contains(stderr.Bytes(), []byte("s3cr3t-pw")) {
 		t.Error("password leaked into the log")
 	}
 	if _, _, _, masks, _ := cam.Snapshot(); masks[len(masks)-1] != 0 {
