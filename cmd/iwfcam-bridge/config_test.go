@@ -2,10 +2,14 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"log/slog"
+	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"iwfcam-bridge/internal/protocol"
 )
 
 // env returns a getenv function backed by a map.
@@ -45,7 +49,6 @@ func TestParseConfigErrors(t *testing.T) {
 		"bad audio":     {"--ip", "192.0.2.1", "--output", "-", "--audio", "maybe"},
 		"bad level":     {"--ip", "192.0.2.1", "--output", "-", "--log-level", "loud"},
 		"no ip, no uid": {"--output", "-"},
-		"long password": {"--ip", "192.0.2.1", "--output", "-", "--password", strings.Repeat("a", 16)},
 		"unknown flag":  {"--bogus"},
 	}
 	for name, args := range tests {
@@ -59,5 +62,41 @@ func TestParseConfigErrors(t *testing.T) {
 	}
 	if c, err := parseConfig([]string{"--version"}, env(nil), &bytes.Buffer{}); err != nil || !c.ShowVersion {
 		t.Errorf("--version: %v", err)
+	}
+}
+
+func TestResolvePassword(t *testing.T) {
+	files := map[string]string{"/p": "filepw\r\nsecond line\n"}
+	read := func(name string) ([]byte, error) {
+		if v, ok := files[name]; ok {
+			return []byte(v), nil
+		}
+		return nil, os.ErrNotExist
+	}
+	parse := func(args []string, e map[string]string) Config {
+		c, err := parseConfig(append([]string{"--ip", "192.0.2.1", "--output", "-"}, args...), env(e), &bytes.Buffer{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	// File (flag) beats the environment variable, first line only, CR removed.
+	c := parse([]string{"--password-file", "/p"}, map[string]string{"IWFCAM_PASSWORD": "envpw"})
+	if err := c.resolvePassword(read); err != nil || c.Password != "filepw" {
+		t.Errorf("file: %q %v", c.Password, err)
+	}
+	// File via environment, but an explicit --password wins over it.
+	c = parse([]string{"--password", "flagpw"}, map[string]string{"IWFCAM_PASSWORD_FILE": "/p"})
+	if err := c.resolvePassword(read); err != nil || c.Password != "flagpw" {
+		t.Errorf("flag: %q %v", c.Password, err)
+	}
+	// Missing file and over-long password are errors.
+	c = parse([]string{"--password-file", "/missing"}, nil)
+	if err := c.resolvePassword(read); err == nil {
+		t.Error("missing file accepted")
+	}
+	c = parse([]string{"--password", strings.Repeat("a", 16)}, nil)
+	if err := c.resolvePassword(read); !errors.Is(err, protocol.ErrPasswordTooLong) {
+		t.Errorf("long password: %v", err)
 	}
 }

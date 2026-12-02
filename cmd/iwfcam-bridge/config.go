@@ -23,6 +23,7 @@ type Config struct {
 	UID              string        // optional UID filter for broadcast searches
 	Password         string        // camera password (flag or IWFCAM_PASSWORD)
 	PasswordFromFlag bool          // true when given on the command line (visible in ps)
+	PasswordFile     string        // file holding the password (first line)
 	PlainPassword    bool          // send the password unhashed only
 	Output           string        // "-" (stdout MJPEG) or an rtsp:// URL
 	Audio            bool          // forward audio
@@ -56,6 +57,7 @@ func parseConfig(args []string, getenv func(string) string, out io.Writer) (Conf
 	ip := fs.String("ip", envStr("IWFCAM_IP", ""), "camera IPv4 address (empty: search by broadcast) [env IWFCAM_IP]")
 	fs.StringVar(&c.UID, "uid", envStr("IWFCAM_UID", ""), "camera UID filter for broadcast search [env IWFCAM_UID]")
 	fs.StringVar(&c.Password, "password", getenv("IWFCAM_PASSWORD"), "camera password; prefer the environment variable IWFCAM_PASSWORD")
+	fs.StringVar(&c.PasswordFile, "password-file", getenv("IWFCAM_PASSWORD_FILE"), "read the password from the first line of this file [env IWFCAM_PASSWORD_FILE]")
 	fs.BoolVar(&c.PlainPassword, "plain-password", false, "send the password as plain text only (default: hashed, plain as fallback)")
 	fs.StringVar(&c.Output, "output", "", "rtsp://... URL to publish to (go2rtc: {output}) or - for raw MJPEG on stdout (video only)")
 	audio := fs.String("audio", envStr("IWFCAM_AUDIO", "true"), "forward audio (true/false) [env IWFCAM_AUDIO]")
@@ -82,6 +84,24 @@ func parseConfig(args []string, getenv func(string) string, out io.Writer) (Conf
 	return c, c.validate(*ip, *audio, *level)
 }
 
+// resolvePassword applies the password precedence: --password beats
+// --password-file / IWFCAM_PASSWORD_FILE, which beats IWFCAM_PASSWORD. Only the
+// first line of the file is used; the result must fit the 15 byte login field.
+func (c *Config) resolvePassword(readFile func(string) ([]byte, error)) error {
+	if !c.PasswordFromFlag && c.PasswordFile != "" {
+		data, err := readFile(c.PasswordFile)
+		if err != nil {
+			return fmt.Errorf("password file: %w", err)
+		}
+		line, _, _ := strings.Cut(string(data), "\n")
+		c.Password = strings.TrimRight(line, "\r")
+	}
+	if len(c.Password) > protocol.MaxPasswordLen {
+		return protocol.ErrPasswordTooLong
+	}
+	return nil
+}
+
 // validate converts and checks the raw string values.
 func (c *Config) validate(ip, audio, level string) error {
 	if ip != "" {
@@ -98,9 +118,6 @@ func (c *Config) validate(ip, audio, level string) error {
 	c.Audio = a
 	if err := c.LogLevel.UnmarshalText([]byte(level)); err != nil {
 		return fmt.Errorf("--log-level %q: %w", level, err)
-	}
-	if len(c.Password) > protocol.MaxPasswordLen {
-		return protocol.ErrPasswordTooLong
 	}
 	if c.Output != "-" && !strings.HasPrefix(c.Output, "rtsp://") && !strings.HasPrefix(c.Output, "rtsps://") {
 		return errors.New("--output is required: an rtsp:// URL or - for MJPEG on stdout")

@@ -54,6 +54,10 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		fmt.Fprintln(stdout, "iwfcam-bridge", version)
 		return exitOK
 	}
+	if err := cfg.resolvePassword(os.ReadFile); err != nil {
+		fmt.Fprintln(stderr, "iwfcam-bridge:", err)
+		return exitConfig
+	}
 	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: cfg.LogLevel}))
 	log.Info("starting", "version", version, "ip", cfg.IP, "output_mode", outputMode(cfg.Output), "audio", cfg.Audio)
 	if cfg.PasswordFromFlag {
