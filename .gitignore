@@ -1,0 +1,11 @@
+# Build output
+dist/
+# Captured media must never be committed (cameras can show private rooms)
+*.jpg
+*.jpeg
+*.bin
+*.raw
+*.pcap
+*.h264
+*.adpcm
+*.mjpeg
