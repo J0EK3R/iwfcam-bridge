@@ -102,6 +102,12 @@ func TestSessionStreamsAndStopsCleanly(t *testing.T) {
 		t.Fatalf("Run returned %v after cancel", err)
 	}
 
+	// Run has returned, but the fake camera handles the live-off datagram on
+	// its own goroutine: wait until it has been recorded before inspecting.
+	waitFor(t, "live-off request", func() bool {
+		_, _, _, m, _ := cam.Snapshot()
+		return len(m) >= 2 && m[len(m)-1] == 0
+	})
 	logins, beats, acks, masks, syncs := cam.Snapshot()
 	if logins != 1 || syncs != 1 {
 		t.Errorf("logins=%d timesyncs=%d, want 1 each", logins, syncs)
