@@ -27,8 +27,33 @@ streams:
   cam1: exec:/usr/local/bin/iwfcam-bridge --ip 192.168.1.50 --output {output}#killsignal=15#killtimeout=5
 ```
 
-Set the camera password with the environment variable `IWFCAM_PASSWORD` (or `--password-file`) and
-disable the camera's sleep mode in its app.
+Disable the camera's sleep mode in its app. The camera password is described below.
+## Camera password
+
+The password is taken from the first source that is set:
+
+1. `--password` (visible in the process list and in go2rtc's source list, so avoid it),
+2. `--password-file` or `IWFCAM_PASSWORD_FILE` (first line of the file),
+3. `IWFCAM_PASSWORD`.
+
+Prefer the environment variable or the password file. What the bridge tries:
+
+| Configuration | Passwords tried (in this order) |
+| --- | --- |
+| None of the three sources is set | `8888` hashed, `8888` plain, empty hashed, empty plain |
+| Explicitly empty (`IWFCAM_PASSWORD=`, `--password ""`, or an empty password file) | empty password only (hashed, then plain) |
+| A password | that password only (hashed, then plain) |
+
+- With `--plain-password` only the plain forms are sent.
+- Without a configured password the bridge logs which candidate the camera accepted: a warning for the factory
+  default `8888` (set a real password in the camera app), an info for the empty password. Reconnects then use only
+  the accepted one.
+- A password file that is named but cannot be read stops the bridge with exit code 2.
+- If the camera rejects the password, the bridge gives up after 3 failed rounds (every attempt above rejected) and
+  exits with code 2. go2rtc starts it again on the next request, so fix the password promptly: repeated wrong
+  logins may lock the camera out for a while.
+- The password can be at most 15 bytes (longer ones exit with code 2) and is never written to the logs.
+
 Setup for the Home Assistant add-on, a plain install (for example a Proxmox VM) and Docker is described in
 [docs/go2rtc.md](docs/go2rtc.md); the wire protocol in [docs/protocol.md](docs/protocol.md).
 

@@ -15,7 +15,8 @@ The configuration below was tested with go2rtc 1.10.0 (linux/amd64) and an MJPEG
 - go2rtc stops the process with SIGKILL unless told otherwise. A killed bridge cannot switch the camera stream
   off and leaves a session slot occupied until the camera times it out (the camera has 8 slots). Always add
   `#killsignal=15#killtimeout=5` to the source: the bridge then stops the stream and exits within a moment.
-- Where go2rtc passes the environment on, the bridge reads `IWFCAM_PASSWORD`. If go2rtc cannot get
+- The password is only needed if the camera does not use `8888` or an empty password (see "Camera password" in the
+  README). Where go2rtc passes the environment on, the bridge reads `IWFCAM_PASSWORD`. If go2rtc cannot get
   environment variables (Home Assistant add-on), use `--password-file`. Avoid `--password` on the command line:
   it is visible in the process list and in go2rtc's source list.
 - If `exec: allow_paths:` is set in the go2rtc config, add the path of the bridge to it.
@@ -47,7 +48,8 @@ container without additional packages.
    or Pi 1; compile-checked only, not run yet) or `iwfcam-bridge-linux-amd64` (x86 machines) and copy it to the add-on's configuration folder
    (the folder that contains `go2rtc.yaml`; visible through the Samba share `addon_configs` or the SSH add-on)
    under the name `iwfcam-bridge`. Make it executable: `chmod +x iwfcam-bridge`.
-2. Create a file `iwfcam.pass` next to it that contains the camera password in the first line.
+2. Only if your camera does not use `8888` or an empty password: create a file `iwfcam.pass` next to it that
+   contains the camera password in the first line (otherwise leave `--password-file /config/iwfcam.pass` out of the stream below).
 3. Add the stream to `go2rtc.yaml`:
 
    ```yaml
@@ -65,7 +67,7 @@ This add-on setup could not be tested here; the same command line was tested wit
 
 1. Copy the binary and make it executable:
    `install -m 0755 iwfcam-bridge-linux-amd64 /usr/local/bin/iwfcam-bridge`.
-2. Give go2rtc the password in its environment. With systemd, put it into an environment file readable by
+2. Only if your camera does not use `8888` or an empty password: give go2rtc the password in its environment. With systemd, put it into an environment file readable by
    root only:
 
    ```
@@ -101,7 +103,7 @@ curl -s http://127.0.0.1:1984/api/streams     # producer lists "video, JPEG" and
 
 1. Put `iwfcam-bridge-windows-amd64.exe` next to go2rtc, for example as `C:\go2rtc\iwfcam-bridge.exe`. The binary is
    unsigned: Microsoft Defender SmartScreen may warn on the first start ("More info" -> "Run anyway").
-2. Provide the password: either set `IWFCAM_PASSWORD` as a user environment variable before starting go2rtc, or
+2. Only if your camera does not use `8888` or an empty password: either set `IWFCAM_PASSWORD` as a user environment variable before starting go2rtc, or
    write it into the first line of `C:\go2rtc\iwfcam.pass` and use `--password-file`.
 3. Stream definition (forward slashes avoid quoting problems; no `#killsignal`):
 
@@ -130,7 +132,7 @@ independent executable as Android requires); it was not run on a device.
 
 ## Docker (short)
 
-Run go2rtc with host networking, mount the binary and pass the password:
+Run go2rtc with host networking, mount the binary (and, if your camera does not use `8888` or an empty password, pass the password):
 
 ```yaml
 services:
