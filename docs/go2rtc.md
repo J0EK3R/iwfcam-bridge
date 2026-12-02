@@ -1,0 +1,160 @@
+# Using iwfcam-bridge with go2rtc
+
+go2rtc starts the bridge through an `exec:` source. The bridge publishes video (MJPEG) and audio (PCMU) to
+go2rtc's built-in RTSP server; go2rtc then offers the stream as RTSP, WebRTC, MJPEG, HLS, ...
+
+The configuration below was tested with go2rtc 1.10.0 (linux/amd64) and an MJPEG camera.
+
+## How the exec source works
+
+- `{output}` in the command line is replaced by go2rtc with `rtsp://127.0.0.1:<rtsp port>/<generated path>`.
+  The bridge connects to that URL and publishes a JPEG video track and a PCMU audio track. go2rtc's RTSP
+  module must be enabled (it is by default).
+- go2rtc starts the process when the first consumer connects and stops it when the last one leaves. Starting
+  takes well under a second; the first picture follows as soon as the camera answers (normally 0.2 s).
+- go2rtc stops the process with SIGKILL unless told otherwise. A killed bridge cannot switch the camera stream
+  off and leaves a session slot occupied until the camera times it out (the camera has 8 slots). Always add
+  `#killsignal=15#killtimeout=5` to the source: the bridge then stops the stream and exits within a moment.
+- Where go2rtc passes the environment on, the bridge reads `IWFCAM_PASSWORD`. If go2rtc cannot get
+  environment variables (Home Assistant add-on), use `--password-file`. Avoid `--password` on the command line:
+  it is visible in the process list and in go2rtc's source list.
+- If `exec: allow_paths:` is set in the go2rtc config, add the path of the bridge to it.
+
+Minimal stream definition:
+
+```yaml
+streams:
+  cam1: exec:/usr/local/bin/iwfcam-bridge --ip 192.168.1.50 --output {output}#killsignal=15#killtimeout=5
+```
+
+## Requirements for the camera
+
+- The camera and the machine running the bridge must be in the same IP network (same subnet or VLAN, no NAT in
+  between): the login tells the camera the address and UDP port to which it sends the media.
+- Disable the sleep mode of the camera in its app. A sleeping camera does not answer and cannot be woken
+  over the LAN.
+- Block the camera's access to the internet at the router if you want it LAN-only; this does not affect the bridge.
+- Use a camera password of at most 15 characters. Prefer one that is not the factory default (`8888`).
+
+## Home Assistant add-on (go2rtc add-on)
+
+The go2rtc add-on runs on the host network, so UDP packets reach the camera directly, and it maps its
+configuration folder to `/config` inside the add-on. The bridge is a static binary and runs in the add-on's
+container without additional packages.
+
+1. Download `iwfcam-bridge-linux-arm64` (Raspberry Pi / HA Green / most ARM boards) or
+   `iwfcam-bridge-linux-amd64` (x86 machines) and copy it to the add-on's configuration folder
+   (the folder that contains `go2rtc.yaml`; visible through the Samba share `addon_configs` or the SSH add-on)
+   under the name `iwfcam-bridge`. Make it executable: `chmod +x iwfcam-bridge`.
+2. Create a file `iwfcam.pass` next to it that contains the camera password in the first line.
+3. Add the stream to `go2rtc.yaml`:
+
+   ```yaml
+   streams:
+     cam1: exec:/config/iwfcam-bridge --ip 192.168.1.50 --password-file /config/iwfcam.pass --output {output}#killsignal=15#killtimeout=5
+   ```
+
+4. Restart the add-on and open `cam1` in the go2rtc web UI.
+
+If the process does not start, check that the folder is not mounted `noexec` (the add-on log then says
+"permission denied") and that the architecture matches (`uname -m` shows `aarch64` for the arm64 build).
+This add-on setup could not be tested here; the same command line was tested with a plain go2rtc binary.
+
+## go2rtc as plain install (for example in a Proxmox VM)
+
+1. Copy the binary and make it executable:
+   `install -m 0755 iwfcam-bridge-linux-amd64 /usr/local/bin/iwfcam-bridge`.
+2. Give go2rtc the password in its environment. With systemd, put it into an environment file readable by
+   root only:
+
+   ```
+   # /etc/go2rtc.env   (chmod 600)
+   IWFCAM_PASSWORD=your-password
+   ```
+
+   ```ini
+   # /etc/systemd/system/go2rtc.service (excerpt)
+   [Service]
+   EnvironmentFile=/etc/go2rtc.env
+   ExecStart=/usr/local/bin/go2rtc -config /etc/go2rtc.yaml
+   ```
+
+3. `/etc/go2rtc.yaml`:
+
+   ```yaml
+   streams:
+     cam1: exec:/usr/local/bin/iwfcam-bridge --ip 192.168.1.50 --output {output}#killsignal=15#killtimeout=5
+   ```
+
+4. The VM needs a network interface in the camera's network. With Proxmox use a bridged interface (`vmbr0`)
+   on the same LAN as the camera; a NATed network does not work (see requirements above).
+
+Check the result:
+
+```sh
+curl -s -o frame.jpg -w '%{http_code} %{size_download}\n' 'http://127.0.0.1:1984/api/frame.jpeg?src=cam1'
+curl -s http://127.0.0.1:1984/api/streams     # producer lists "video, JPEG" and "audio, PCMU/8000"
+```
+
+## Docker (short)
+
+Run go2rtc with host networking, mount the binary and pass the password:
+
+```yaml
+services:
+  go2rtc:
+    image: alexxit/go2rtc
+    network_mode: host
+    environment:
+      - IWFCAM_PASSWORD=your-password
+    volumes:
+      - ./go2rtc.yaml:/config/go2rtc.yaml
+      - ./iwfcam-bridge:/usr/local/bin/iwfcam-bridge:ro
+```
+
+With `--ip` set, the bridge also works on a Docker bridge network, because the camera answers to the sender
+address of the packet. Searching by broadcast (no `--ip`) needs host networking.
+
+## Command line
+
+```
+iwfcam-bridge --ip <camera> --output <rtsp-url | ->  [options]
+```
+
+| Option | Environment | Default | Meaning |
+|---|---|---|---|
+| `--ip` | `IWFCAM_IP` | | Camera IPv4 address. Without it the bridge searches by broadcast and needs `--uid`. |
+| `--uid` | `IWFCAM_UID` | | Camera UID (broadcast search filter). |
+| `--password` | `IWFCAM_PASSWORD` | empty password | Camera password. Visible in `ps`; prefer the environment. |
+| `--password-file` | `IWFCAM_PASSWORD_FILE` | | Read the password from the first line of a file. |
+| `--plain-password` | | off | Send the password as plain text only (default: hashed, plain as fallback). |
+| `--output` | | required | `rtsp://...` (go2rtc: `{output}`) or `-` for raw MJPEG on stdout (video only). |
+| `--audio` | `IWFCAM_AUDIO` | `true` | `--audio=false` publishes video only. |
+| `--search-timeout` | | `5s` | Time budget of one search. |
+| `--heartbeat` | | `2s` | Heartbeat interval. |
+| `--silence-timeout` | | `10s` | Reconnect when the camera sends nothing for this long. |
+| `--no-time-sync` | | off | Do not set the camera clock on login. |
+| `--log-level` | `IWFCAM_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error`. Logs go to stderr. |
+| `--version` | | | Print the version. |
+
+Precedence: command line, then environment, then default (`--password` beats `--password-file` beats
+`IWFCAM_PASSWORD`). Exit codes: 0 clean stop, 1 runtime error, 2 configuration or login error.
+
+Without `{output}` go2rtc reads the process's stdout instead. `--output -` writes concatenated JPEG images
+(no audio) for that mode: `exec:/usr/local/bin/iwfcam-bridge --ip 192.168.1.50 --output -#killsignal=15`.
+
+## Behaviour and troubleshooting
+
+- **Camera restarts or Wi-Fi drops:** the bridge searches again (the session port changes on every camera
+  restart), logs in and carries on with a growing pause between attempts (1 s ... 30 s). The picture stalls
+  meanwhile; allow up to about 15 s after the camera is back.
+- **Wrong password:** the camera answers with "wrong password". After three rejected logins the bridge exits
+  with code 2 and does not try again. go2rtc starts it again on the next request, so fix the password
+  promptly to avoid repeated attempts.
+- **No picture, log says "camera not found":** wrong `--ip`, camera asleep (disable sleep mode), or the camera
+  is in another network.
+- **"no free session slot":** eight clients are connected, or earlier clients were killed without switching the
+  stream off. Wait about half a minute.
+- **H.264 cameras:** not supported. The bridge exits with "unsupported video codec" when the camera sends H.264.
+- **Audio:** ADPCM audio is converted to PCMU. `--audio=false` removes the audio track.
+- The log shows one statistics line every 30 s (frames, frames per second, dropped frames, bytes).
