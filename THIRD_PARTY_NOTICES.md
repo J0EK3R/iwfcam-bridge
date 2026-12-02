@@ -11,7 +11,7 @@ reproduced below as required.
 | github.com/pion/logging | MIT | (c) 2023 The Pion community |
 | github.com/pion/randutil | MIT | (c) 2020 Pion |
 | github.com/pion/rtcp | MIT | (c) 2026 The Pion community |
-| github.com/pion/rtp | MIT | (c) the Pion authors |
+| github.com/pion/rtp | MIT | license file names no holder ("Copyright (c) <year> <copyright holders>"); Pion authors |
 | github.com/pion/sdp/v3 | MIT | (c) 2026 The Pion community |
 | github.com/pion/srtp/v3 | MIT | (c) 2026 The Pion community |
 | github.com/pion/transport/v5 | MIT | (c) 2026 The Pion community |
@@ -20,7 +20,7 @@ reproduced below as required.
 
 ## MIT License (gortsplib, mediacommon, pion modules)
 
-Copyright (c) the copyright holders listed in the table above
+Copyright (c) 2020 aler9 (gortsplib), 2023 aler9 (mediacommon), 2020-2026 The Pion community / Pion authors (pion modules)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

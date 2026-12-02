@@ -159,7 +159,7 @@ Missing fragments are not requested again: an incomplete MJPEG frame is dropped.
   13-28 kB, about 2.3 Mbit/s, about 300 records per second.
 - The session port changed after every camera restart (several different values were seen), so the search must be
   repeated for every login.
-- The camera keeps answering searches only when its sleep mode is disabled in the vendor app. A sleeping camera
+- The camera keeps answering searches only when its sleep mode is disabled in the camera's own settings. A sleeping camera
   cannot be woken over the LAN.
 - With the camera's internet access blocked at the router, search, login and streaming work unchanged.
 - At most 8 sessions can be open at the same time; a client that disappears without switching the stream
