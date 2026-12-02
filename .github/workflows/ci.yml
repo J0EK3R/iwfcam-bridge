@@ -1,7 +1,7 @@
 # CI workflow for iwfcam-bridge.
 #
 # Runs on every push to main and on every pull request. It checks formatting, runs
-# go vet and the tests with the race detector, and compiles both release targets
+# go vet and the tests with the race detector, and compiles all five release targets
 # once so that cross-compilation problems show up before a tag is pushed.
 name: CI
 
@@ -39,6 +39,7 @@ jobs:
       - name: Vet and test
         run: make test
 
-      # Compile smoke test for linux/amd64 and linux/arm64 (binaries are discarded).
+      # Compile smoke test for linux/amd64, linux/arm64, linux/arm (armv7), windows/amd64 and
+      # android/arm64 (binaries are discarded; make test above already vets the non-native targets).
       - name: Cross compile
         run: make cross VERSION=ci

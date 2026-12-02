@@ -42,8 +42,9 @@ The go2rtc add-on runs on the host network, so UDP packets reach the camera dire
 configuration folder to `/config` inside the add-on. The bridge is a static binary and runs in the add-on's
 container without additional packages.
 
-1. Download `iwfcam-bridge-linux-arm64` (Raspberry Pi / HA Green / most ARM boards) or
-   `iwfcam-bridge-linux-amd64` (x86 machines) and copy it to the add-on's configuration folder
+1. Download `iwfcam-bridge-linux-arm64` (Raspberry Pi / HA Green / most ARM boards),
+   `iwfcam-bridge-linux-arm` (32-bit ARM OS, `uname -m` shows `armv7l`; needs armv7 or newer, so not a Pi Zero
+   or Pi 1) or `iwfcam-bridge-linux-amd64` (x86 machines) and copy it to the add-on's configuration folder
    (the folder that contains `go2rtc.yaml`; visible through the Samba share `addon_configs` or the SSH add-on)
    under the name `iwfcam-bridge`. Make it executable: `chmod +x iwfcam-bridge`.
 2. Create a file `iwfcam.pass` next to it that contains the camera password in the first line.
@@ -95,6 +96,36 @@ Check the result:
 curl -s -o frame.jpg -w '%{http_code} %{size_download}\n' 'http://127.0.0.1:1984/api/frame.jpeg?src=cam1'
 curl -s http://127.0.0.1:1984/api/streams     # producer lists "video, JPEG" and "audio, PCMU/8000"
 ```
+
+## Windows
+
+1. Put `iwfcam-bridge-windows-amd64.exe` next to go2rtc, for example as `C:\go2rtc\iwfcam-bridge.exe`. The binary is
+   unsigned: Microsoft Defender SmartScreen may warn on the first start ("More info" -> "Run anyway").
+2. Provide the password: either set `IWFCAM_PASSWORD` as a user environment variable before starting go2rtc, or
+   write it into the first line of `C:\go2rtc\iwfcam.pass` and use `--password-file`.
+3. Stream definition (forward slashes avoid quoting problems; no `#killsignal`):
+
+   ```yaml
+   streams:
+     cam1: exec:C:/go2rtc/iwfcam-bridge.exe --ip 192.168.1.50 --password-file C:/go2rtc/iwfcam.pass --output {output}
+   ```
+
+Windows has no SIGTERM. go2rtc ends the process hard, so the bridge cannot log out of the camera cleanly; the
+camera keeps the session slot until it times it out itself (see "no free session slot" below). Pressing Ctrl+C
+when running the bridge in a console still stops it cleanly. Windows Firewall may ask once whether the program may
+use the network: allow it for private networks (UDP to the camera). This target is only compile-checked; it was
+not run on Windows.
+
+## Android (Termux)
+
+The android/arm64 binary is a command-line program, not an app. It was only compile-checked (it is a position
+independent executable as Android requires); it was not run on a device.
+
+1. In Termux download it into `$HOME` (Android refuses to run files from `/sdcard`, which is mounted `noexec`):
+   `chmod +x iwfcam-bridge-android-arm64 && ./iwfcam-bridge-android-arm64 --version`.
+2. For go2rtc on the same device point `exec:` at the full path; `#killsignal=15#killtimeout=5` works as on Linux.
+3. Always pass `--ip`: Wi-Fi power saving on phones and boxes often filters broadcasts, so the broadcast search
+   may find nothing.
 
 ## Docker (short)
 

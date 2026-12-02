@@ -2,7 +2,8 @@
 #
 # Triggered by pushing a tag "vMAJOR.MINOR.PATCH[-suffix]" or manually ("Run workflow")
 # for a tag that already exists. It verifies the tagged sources (format, vet, race
-# tests), cross-compiles static linux/amd64 and linux/arm64 binaries, writes SHA256SUMS
+# tests), cross-compiles static binaries (linux/amd64, linux/arm64, linux/arm armv7, windows/amd64,
+# android/arm64), writes SHA256SUMS
 # and publishes a GitHub release using the preinstalled gh CLI (no third-party release
 # action). Re-running for the same tag updates the existing release (idempotent).
 name: Release
@@ -65,13 +66,20 @@ jobs:
       - name: Vet and test
         run: make test
 
-      # The tag becomes main.version inside both binaries.
+      # The tag becomes main.version inside all five binaries.
       - name: Cross compile
         run: make cross VERSION="$TAG"
 
-      # The amd64 binary runs on the runner; arm64 cannot, so it is not executed.
+      # The linux/amd64 binary runs on the runner; the others cannot, so for them the tag is
+      # looked up in the binary's bytes instead.
       - name: Check embedded version
         run: |
+          for f in dist/iwfcam-bridge-linux-arm64 dist/iwfcam-bridge-linux-arm \
+                   dist/iwfcam-bridge-windows-amd64.exe dist/iwfcam-bridge-android-arm64; do
+            if ! grep -a -q -F -- "$TAG" "$f"; then
+              echo "::error::$f does not contain $TAG"; exit 1
+            fi
+          done
           out="$(dist/iwfcam-bridge-linux-amd64 --version)"
           echo "$out"
           case "$out" in
@@ -83,7 +91,8 @@ jobs:
       - name: Write checksums
         run: |
           cd dist
-          sha256sum iwfcam-bridge-linux-amd64 iwfcam-bridge-linux-arm64 > SHA256SUMS
+          # SHA256SUMS and release-notes.md do not exist yet, so the glob only matches binaries.
+          sha256sum iwfcam-bridge-* > SHA256SUMS
           cat SHA256SUMS
 
       # Fill the placeholders of the template and append the checksums.
@@ -104,7 +113,7 @@ jobs:
       # A suffix such as -rc1 marks a prerelease; the flag is re-applied on updates too.
       - name: Publish release
         run: |
-          assets=(dist/iwfcam-bridge-linux-amd64 dist/iwfcam-bridge-linux-arm64 dist/SHA256SUMS)
+          assets=(dist/iwfcam-bridge-* dist/SHA256SUMS)
           if [[ "$TAG" == *-* ]]; then pre="--prerelease=true"; else pre="--prerelease=false"; fi
           if gh release view "$TAG" > /dev/null 2>&1; then
             gh release upload "$TAG" "${assets[@]}" --clobber

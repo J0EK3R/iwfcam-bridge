@@ -8,14 +8,14 @@ The camera can stay blocked from the internet.
 - Talks to the camera on the local network only: search, login, live stream.
 - MJPEG video and IMA-ADPCM audio (converted to PCMU), published to go2rtc over RTSP; raw MJPEG on stdout as an option.
 - Finds the camera again after it restarts (its UDP port changes), reconnects automatically.
-- Single static binary for linux/amd64 and linux/arm64, no ffmpeg needed.
+- Single static binary for linux/amd64, linux/arm64, linux/arm (armv7), windows/amd64 and android/arm64, no ffmpeg needed.
 - H.264 cameras are not supported yet.
 
 ## Build
 
 ```sh
 make test     # vet + unit tests with the race detector
-make cross    # dist/iwfcam-bridge-linux-amd64 and dist/iwfcam-bridge-linux-arm64
+make cross    # static binaries for all five targets in dist/
 ```
 
 Requires Go 1.26 or newer.

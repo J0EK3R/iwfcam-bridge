@@ -14,7 +14,6 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"syscall"
 
 	"iwfcam-bridge/internal/bridge"
 	"iwfcam-bridge/internal/output"
@@ -34,8 +33,8 @@ const (
 func main() {
 	// SIGPIPE must not kill us silently: a closed stdout has to surface as a
 	// write error so that the camera session is closed properly.
-	signal.Ignore(syscall.SIGPIPE)
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ignoreSIGPIPE()
+	ctx, stop := signal.NotifyContext(context.Background(), stopSignals...)
 	code := run(ctx, os.Args[1:], os.Getenv, os.Stdout, os.Stderr)
 	stop()
 	os.Exit(code)

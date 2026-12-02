@@ -1,0 +1,16 @@
+// signal_windows.go - signal handling for Windows.
+//
+//go:build windows
+
+package main
+
+import "os"
+
+// stopSignals contains only os.Interrupt (Ctrl+C / Ctrl+Break in a console).
+// Windows has no SIGTERM delivery: go2rtc stops its exec child with
+// TerminateProcess, which cannot be intercepted (see docs/go2rtc.md).
+var stopSignals = []os.Signal{os.Interrupt}
+
+// ignoreSIGPIPE is a no-op: Windows has no SIGPIPE, and a closed pipe already
+// returns an ordinary write error.
+func ignoreSIGPIPE() {}
