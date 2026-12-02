@@ -28,6 +28,7 @@ streams:
 ```
 
 Disable the camera's sleep mode in its app. The camera password is described below.
+
 ## Camera password
 
 The password is taken from the first source that is set:
@@ -51,7 +52,7 @@ Prefer the environment variable or the password file. What the bridge tries:
 - A password file that is named but cannot be read stops the bridge with exit code 2.
 - If the camera rejects the password, the bridge gives up after 3 failed rounds (every attempt above rejected) and
   exits with code 2. go2rtc starts it again on the next request, so fix the password promptly: repeated wrong
-  logins may lock the camera out for a while.
+  logins could trigger a lock-out on some cameras (not observed so far).
 - The password can be at most 15 bytes (longer ones exit with code 2) and is never written to the logs.
 
 Setup for the Home Assistant add-on, a plain install (for example a Proxmox VM) and Docker is described in
