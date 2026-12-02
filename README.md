@@ -32,6 +32,10 @@ disable the camera's sleep mode in its app.
 Setup for the Home Assistant add-on, a plain install (for example a Proxmox VM) and Docker is described in
 [docs/go2rtc.md](docs/go2rtc.md); the wire protocol in [docs/protocol.md](docs/protocol.md).
 
+## Releases
+
+How to cut a release: [docs/release.md](docs/release.md).
+
 ## License
 
 MIT, see [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

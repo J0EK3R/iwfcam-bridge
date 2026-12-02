@@ -1,0 +1,44 @@
+# CI workflow for iwfcam-bridge.
+#
+# Runs on every push to main and on every pull request. It checks formatting, runs
+# go vet and the tests with the race detector, and compiles both release targets
+# once so that cross-compilation problems show up before a tag is pushed.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Read-only token: CI never needs to write anything to the repository.
+permissions:
+  contents: read
+
+# A newer run for the same ref makes the older, still running one obsolete.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      # Fetch the sources of the commit under test.
+      - uses: actions/checkout@v4
+
+      # Use the Go version declared in go.mod (module cache is enabled by default).
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      # Fails when a file is not gofmt-clean.
+      - name: Check formatting
+        run: make fmt
+
+      # go vet + go test -race on all packages (loopback only, no camera needed).
+      - name: Vet and test
+        run: make test
+
+      # Compile smoke test for linux/amd64 and linux/arm64 (binaries are discarded).
+      - name: Cross compile
+        run: make cross VERSION=ci
