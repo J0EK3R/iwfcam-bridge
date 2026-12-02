@@ -44,7 +44,7 @@ container without additional packages.
 
 1. Download `iwfcam-bridge-linux-arm64` (Raspberry Pi / HA Green / most ARM boards),
    `iwfcam-bridge-linux-arm` (32-bit ARM OS, `uname -m` shows `armv7l`; needs armv7 or newer, so not a Pi Zero
-   or Pi 1) or `iwfcam-bridge-linux-amd64` (x86 machines) and copy it to the add-on's configuration folder
+   or Pi 1; compile-checked only, not run yet) or `iwfcam-bridge-linux-amd64` (x86 machines) and copy it to the add-on's configuration folder
    (the folder that contains `go2rtc.yaml`; visible through the Samba share `addon_configs` or the SSH add-on)
    under the name `iwfcam-bridge`. Make it executable: `chmod +x iwfcam-bridge`.
 2. Create a file `iwfcam.pass` next to it that contains the camera password in the first line.
@@ -110,11 +110,12 @@ curl -s http://127.0.0.1:1984/api/streams     # producer lists "video, JPEG" and
      cam1: exec:C:/go2rtc/iwfcam-bridge.exe --ip 192.168.1.50 --password-file C:/go2rtc/iwfcam.pass --output {output}
    ```
 
-Windows has no SIGTERM. go2rtc ends the process hard, so the bridge cannot log out of the camera cleanly; the
-camera keeps the session slot until it times it out itself (see "no free session slot" below). Pressing Ctrl+C
+Windows has no SIGTERM: Go's `os.Process.Signal` only supports `Kill` there, so a graceful stop cannot be
+requested by another process. go2rtc is therefore expected to end the bridge hard, so that it cannot log out of
+the camera cleanly, and the camera is expected to keep the session slot until it times it out itself (see "no
+free session slot" below). This behaviour is expected, not verified. Pressing Ctrl+C
 when running the bridge in a console still stops it cleanly. Windows Firewall may ask once whether the program may
-use the network: allow it for private networks (UDP to the camera). This target is only compile-checked; it was
-not run on Windows.
+use the network: allow it for private networks (UDP to the camera). This binary is compile-checked only, not run yet.
 
 ## Android (Termux)
 

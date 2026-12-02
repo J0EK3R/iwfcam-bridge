@@ -23,7 +23,7 @@ as version, writes `SHA256SUMS` and publishes the release with these assets:
 - `SHA256SUMS`
 
 The tag is checked inside every binary (the linux/amd64 one is executed with `--version`, the others are searched
-for the tag string). The Windows and Android binaries are only compile-checked (build + `go vet` + test
+for the tag string). The Windows, Android and armv7 binaries are only compile-checked (build + `go vet` + test
 compilation) in CI; they are not executed there.
 
 The release notes come from `.github/release-notes.md` (placeholders `@TAG@`, `@REPO@`).
