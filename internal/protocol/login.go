@@ -52,7 +52,7 @@ func BuildLoginRequest(r LoginRequest) []byte {
 	p = binary.LittleEndian.AppendUint32(p, r.ID2)
 	p = append(p, 0, 0, 0, 0, 0, 0)                   // public IP and public port: unused on the LAN
 	p = binary.BigEndian.AppendUint16(p, r.LocalPort) // BE
-	var ip [4]byte // stays 0.0.0.0 when no local address is known
+	var ip [4]byte                                    // stays 0.0.0.0 when no local address is known
 	if r.LocalIP.Is4() {
 		ip = r.LocalIP.As4()
 	}
