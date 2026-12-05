@@ -3,7 +3,8 @@
 go2rtc starts the bridge through an `exec:` source. The bridge publishes video (MJPEG) and audio (PCMU) to
 go2rtc's built-in RTSP server; go2rtc then offers the stream as RTSP, WebRTC, MJPEG, HLS, ...
 
-The configuration below was tested with go2rtc 1.10.0 (linux/amd64) and an MJPEG camera.
+The configuration below was tested with go2rtc 1.9.14 (Proxmox VM, exec source and restart with killsignal) and 1.10.0 (both linux/amd64) and an
+MJPEG camera.
 
 ## Watching the stream in a browser
 
@@ -15,7 +16,7 @@ while the audio may play. Use one of the MJPEG-capable views instead (replace `c
 - `http://127.0.0.1:1984/api/frame.jpeg?src=cam1` (single picture)
 
 Home Assistant, Frigate and the normal go2rtc player need H.264. Add a transcoded second stream next to the
-original one (recommended, not yet verified on hardware; needs `ffmpeg` on the go2rtc host, the Home Assistant
+original one (recommended, tested: H.264 High + Opus 48 kHz via WebRTC in Firefox; needs `ffmpeg` on the go2rtc host, the Home Assistant
 add-on ships it):
 
 ```yaml
@@ -24,7 +25,19 @@ streams:
   cam1_h264: ffmpeg:cam1#video=h264#audio=opus
 ```
 
-Use `cam1_h264` in browsers, Home Assistant and Frigate. The transcoding costs CPU on the go2rtc host.
+Use `cam1_h264` in browsers, Home Assistant and Frigate. The transcoding costs CPU on the go2rtc host. Browsers start the player muted (autoplay policy): click the
+speaker icon to hear the audio.
+
+### Watch with VLC
+
+VLC plays go2rtc's RTSP output with video and audio (MJPEG + PCMU). Use Media -> Open Network Stream with
+`rtsp://192.168.1.10:8554/cam1`, or:
+
+```sh
+vlc --rtsp-tcp --network-caching=300 rtsp://192.168.1.10:8554/cam1
+```
+
+`cam1_h264` works the same way.
 
 ## How the exec source works
 
@@ -86,7 +99,7 @@ This add-on setup could not be tested here; the same command line was tested wit
 
 ## go2rtc as plain install (for example in a Proxmox VM)
 
-Tested (Proxmox VM, x86_64, go2rtc 1.10.0 as systemd service): the exec source with
+Tested (Proxmox VM, x86_64, go2rtc 1.9.14 as systemd service): the exec source with
 `#killsignal=15#killtimeout=5` works (`systemctl restart go2rtc` stops the bridge cleanly and the stream is back right
 after the restart), and the bridge reconnects after a camera power cycle. go2rtc's stream view shows the bridge
 (127.0.0.1) publishing RTSP with MJPEG and PCMU (`pcm_mulaw`) tracks. The Proxmox web
