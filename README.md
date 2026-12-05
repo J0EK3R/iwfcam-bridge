@@ -27,7 +27,7 @@ streams:
   cam1: exec:/usr/local/bin/iwfcam-bridge --ip 192.168.1.50 --output {output}#killsignal=15#killtimeout=5
 ```
 
-Disable the camera's sleep mode in its app. The camera password is described below.
+Disable the camera's sleep mode in its app. The camera password is described below. The default go2rtc web player cannot show MJPEG (black image): see "Watching the stream in a browser" in [docs/go2rtc.md](docs/go2rtc.md).
 
 ## Camera password
 

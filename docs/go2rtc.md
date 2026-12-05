@@ -5,6 +5,27 @@ go2rtc's built-in RTSP server; go2rtc then offers the stream as RTSP, WebRTC, MJ
 
 The configuration below was tested with go2rtc 1.10.0 (linux/amd64) and an MJPEG camera.
 
+## Watching the stream in a browser
+
+The camera delivers MJPEG. go2rtc's default web player (WebRTC / MSE) cannot play MJPEG: the picture stays black
+while the audio may play. Use one of the MJPEG-capable views instead (replace `cam1` and the host):
+
+- `http://127.0.0.1:1984/stream.html?src=cam1&mode=mjpeg` (player page in MJPEG mode)
+- `http://127.0.0.1:1984/api/stream.mjpeg?src=cam1` (plain MJPEG stream, also works in VLC)
+- `http://127.0.0.1:1984/api/frame.jpeg?src=cam1` (single picture)
+
+Home Assistant, Frigate and the normal go2rtc player need H.264. Add a transcoded second stream next to the
+original one (recommended, not yet verified on hardware; needs `ffmpeg` on the go2rtc host, the Home Assistant
+add-on ships it):
+
+```yaml
+streams:
+  cam1: exec:/usr/local/bin/iwfcam-bridge --ip 192.168.1.50 --output {output}#killsignal=15#killtimeout=5
+  cam1_h264: ffmpeg:cam1#video=h264#audio=opus
+```
+
+Use `cam1_h264` in browsers, Home Assistant and Frigate. The transcoding costs CPU on the go2rtc host.
+
 ## How the exec source works
 
 - `{output}` in the command line is replaced by go2rtc with `rtsp://127.0.0.1:<rtsp port>/<generated path>`.
@@ -65,8 +86,13 @@ This add-on setup could not be tested here; the same command line was tested wit
 
 ## go2rtc as plain install (for example in a Proxmox VM)
 
+Tested (Proxmox VM, x86_64, go2rtc 1.10.0 as systemd service): the exec source with
+`#killsignal=15#killtimeout=5` works, and the bridge reconnects after a camera power cycle. The Proxmox web
+console pastes only single lines: use SSH, or the one-line forms of the commands below.
+
 1. Copy the binary and make it executable:
    `install -m 0755 iwfcam-bridge-linux-amd64 /usr/local/bin/iwfcam-bridge`.
+   One line to download and install: `curl -fL -o /usr/local/bin/iwfcam-bridge https://github.com/J0EK3R/iwfcam-bridge/releases/latest/download/iwfcam-bridge-linux-amd64 && chmod +x /usr/local/bin/iwfcam-bridge`.
 2. Only if your camera does not use `8888` or an empty password: give go2rtc the password in its environment. With systemd, put it into an environment file readable by
    root only:
 
@@ -82,7 +108,9 @@ This add-on setup could not be tested here; the same command line was tested wit
    ExecStart=/usr/local/bin/go2rtc -config /etc/go2rtc.yaml
    ```
 
-3. `/etc/go2rtc.yaml`:
+3. go2rtc reads `go2rtc.yaml` from its working directory when it is started without `-config`; with the
+   `WorkingDirectory=/opt/go2rtc` of the service that is `/opt/go2rtc/go2rtc.yaml` (otherwise use the path of
+   `-config`, for example `/etc/go2rtc.yaml`):
 
    ```yaml
    streams:
@@ -112,12 +140,26 @@ curl -s http://127.0.0.1:1984/api/streams     # producer lists "video, JPEG" and
      cam1: exec:C:/go2rtc/iwfcam-bridge.exe --ip 192.168.1.50 --password-file C:/go2rtc/iwfcam.pass --output {output}
    ```
 
+Not yet tested: go2rtc on Windows. Tested without go2rtc, see "Standalone on Windows" below.
+
 Windows has no SIGTERM: Go's `os.Process.Signal` only supports `Kill` there, so a graceful stop cannot be
 requested by another process. go2rtc is therefore expected to end the bridge hard, so that it cannot log out of
 the camera cleanly, and the camera is expected to keep the session slot until it times it out itself (see "no
 free session slot" below). This behaviour is expected, not verified. Pressing Ctrl+C
 when running the bridge in a console still stops it cleanly. Windows Firewall may ask once whether the program may
-use the network: allow it for private networks (UDP to the camera). This binary is compile-checked only, not run yet.
+use the network: allow it for private networks (UDP to the camera).
+
+### Standalone on Windows (tested)
+
+Run in a console (Windows 11): login, MJPEG, Ctrl+C stops cleanly, and after a camera power cycle the bridge
+reconnects ("camera went silent" after 10 s, then a new search and login). Write the raw MJPEG to a file:
+
+```
+cmd /c "iwfcam-bridge.exe --ip 192.168.1.50 --output - > cam.mjpeg"
+```
+
+Do not use `>` in PowerShell itself: it re-encodes the output as text and corrupts the binary data (hence `cmd /c`).
+View the file with `ffplay -f mjpeg cam.mjpeg` or VLC with `--demux=mjpeg`.
 
 ## Android (Termux)
 
