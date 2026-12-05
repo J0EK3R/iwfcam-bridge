@@ -66,7 +66,10 @@ type Config struct {
 	LiveRetry     time.Duration // re-request live when no video arrived [6 s]
 	Silence       time.Duration // end the session after this long without a record [10 s]
 	Stats         *Stats        // optional shared counters
-	Logger        *slog.Logger
+	// OnLogin, when set, is called right after a successful login with the
+	// password candidate the camera accepted (before the stream starts).
+	OnLogin func(password string)
+	Logger  *slog.Logger
 }
 
 // withDefaults fills in unset fields.
@@ -155,6 +158,9 @@ func Run(ctx context.Context, cfg Config, h Handler) (Result, error) {
 	res.Session, res.Password = sid, usedPw
 	s.id = sid
 	log.Info("logged in", "session", sid)
+	if cfg.OnLogin != nil {
+		cfg.OnLogin(usedPw)
+	}
 
 	start := time.Now()
 	err = s.live(ctx)

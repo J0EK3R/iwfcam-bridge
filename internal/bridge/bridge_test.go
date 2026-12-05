@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/netip"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -287,5 +288,63 @@ func TestBridgeDefaultCandidatesFatal(t *testing.T) {
 	}
 	if n := len(cam.SeenPasswords()); n != 12 {
 		t.Errorf("login requests = %d, want 12 (3 rounds x 4)", n)
+	}
+}
+
+// logBuf is a concurrency-safe log capture.
+type logBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *logBuf) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+// count returns how often substr occurs in the captured log.
+func (l *logBuf) count(substr string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strings.Count(l.b.String(), substr)
+}
+
+// TestBridgeLogsDefaultPasswordAtLogin: the warning appears while the session
+// is still running (not only when it ends), and only once.
+func TestBridgeLogsDefaultPasswordAtLogin(t *testing.T) {
+	cam := newCam(t, fakecam.Config{Password: "8888", AcceptHashed: true, AcceptPlain: true})
+	sink := &recSink{}
+	logs := &logBuf{}
+	cfg := candidateConfig(cam, sink)
+	cfg.Logger = slog.New(slog.NewTextHandler(logs, nil))
+	cfg.Session.Logger = nil
+	stop := startBridge(t, cfg)
+	waitFor(t, "frames", func() bool { v, _ := sink.counts(); return v >= 3 })
+	if n := logs.count("factory default password 8888"); n != 1 {
+		t.Errorf("warning count while running = %d, want 1", n)
+	}
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestBridgeLogsVideoStreamAfterReconnect: the "video stream" line is written
+// for every session.
+func TestBridgeLogsVideoStreamAfterReconnect(t *testing.T) {
+	cam := newCam(t, fakecam.Config{Password: "pw", AcceptHashed: true})
+	sink := &recSink{}
+	logs := &logBuf{}
+	cfg := bridgeConfig(cam, "pw", sink)
+	cfg.Logger = slog.New(slog.NewTextHandler(logs, nil))
+	stop := startBridge(t, cfg)
+	waitFor(t, "first frames", func() bool { v, _ := sink.counts(); return v >= 3 })
+	cam.SetSilent(true)
+	if err := cam.Reboot(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "second video stream line", func() bool { return logs.count("video stream") >= 2 })
+	if err := stop(); err != nil {
+		t.Fatal(err)
 	}
 }

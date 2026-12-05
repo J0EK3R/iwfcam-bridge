@@ -74,13 +74,16 @@ func Run(ctx context.Context, cfg Config) error {
 	conv := newConverter(cfg.Sink, log)
 	go logStats(ctx, log, stats, cfg.StatsEvery)
 
+	// Report the accepted password right after the login, not when the
+	// session ends, and narrow reconnects down to it.
+	cfg.Session.OnLogin = func(used string) {
+		cfg.Session.Passwords = rememberPassword(log, cfg.Session.Passwords, used)
+	}
+
 	authFails, reconnects := 0, 0
 	for ctx.Err() == nil {
 		conv.newSession()
 		res, err := protocol.Run(ctx, cfg.Session, conv)
-		if res.Session != 0 {
-			cfg.Session.Passwords = rememberPassword(log, cfg.Session.Passwords, res.Password)
-		}
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -108,7 +111,7 @@ func Run(ctx context.Context, cfg Config) error {
 	return nil
 }
 
-// rememberPassword is called after a successful login. When several password
+// rememberPassword is called right after a successful login. When several password
 // candidates were configured (no password given by the user) it logs which one
 // worked and returns only that one, so reconnects do not try the others again.
 // With a single candidate the list is returned unchanged.

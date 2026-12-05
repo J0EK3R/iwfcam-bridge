@@ -47,6 +47,7 @@ func newConverter(sink output.Sink, log *slog.Logger) *converter {
 
 // newSession is called before every (re)connect.
 func (c *converter) newSession() {
+	c.loggedCodec = false
 	c.haveEpoch = false
 	c.haveAudio = false
 	c.base = 0
@@ -82,7 +83,7 @@ func (c *converter) OnVideo(f *protocol.Frame) error {
 		c.warnBad("invalid JPEG frame dropped", f.ID)
 		return nil
 	}
-	if !c.loggedCodec {
+	if !c.loggedCodec { // reset per session: logged after every (re)connect
 		c.loggedCodec = true
 		c.log.Info("video stream", "codec", codec, "width", f.Header.Width, "height", f.Header.Height)
 	}
