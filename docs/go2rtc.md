@@ -17,7 +17,7 @@ while the audio may play. Use one of the MJPEG-capable views instead (replace `c
 
 Home Assistant, Frigate and the normal go2rtc player need H.264. Add a transcoded second stream next to the
 original one (recommended, tested: H.264 High + Opus 48 kHz via WebRTC in Firefox; needs `ffmpeg` on the go2rtc host, the Home Assistant
-add-on ships it):
+app ships it):
 
 ```yaml
 streams:
@@ -71,31 +71,42 @@ streams:
 - Block the camera's access to the internet at the router if you want it LAN-only; this does not affect the bridge.
 - Use a camera password of at most 15 characters. Prefer one that is not the factory default (`8888`).
 
-## Home Assistant add-on (go2rtc add-on)
+## Home Assistant go2rtc app (formerly add-on)
 
-The go2rtc add-on runs on the host network, so UDP packets reach the camera directly, and it maps its
-configuration folder to `/config` inside the add-on. The bridge is a static binary and runs in the add-on's
-container without additional packages.
+Tested: HA OS 18.4, HA Core 2026.12.0, go2rtc app 1.10.0, x86_64 (image and audio via the transcoded stream in the
+go2rtc web UI). aarch64 is untested.
 
-1. Download `iwfcam-bridge-linux-arm64` (Raspberry Pi / HA Green / most ARM boards),
-   `iwfcam-bridge-linux-arm` (32-bit ARM OS, `uname -m` shows `armv7l`; needs armv7 or newer, so not a Pi Zero
-   or Pi 1; compile-checked only, not run yet) or `iwfcam-bridge-linux-amd64` (x86 machines) and copy it to the add-on's configuration folder
-   (the folder that contains `go2rtc.yaml`; visible through the Samba share `addon_configs` or the SSH add-on)
-   under the name `iwfcam-bridge`. Make it executable: `chmod +x iwfcam-bridge`.
-2. Only if your camera does not use `8888` or an empty password: create a file `iwfcam.pass` next to it that
-   contains the camera password in the first line (otherwise leave `--password-file /config/iwfcam.pass` out of the stream below).
-3. Add the stream to `go2rtc.yaml`:
+Newer Home Assistant versions call add-ons "apps" (Settings -> Apps, App store). The go2rtc app runs on the host
+network, so UDP packets reach the camera directly. It reads `/config/go2rtc.yaml`, which is the Home Assistant
+configuration folder (the folder with `configuration.yaml`), not an `addon_configs` folder. The bridge is a
+static binary and needs no additional packages; put it at `/config/iwfcam-bridge`, where both the terminal app
+and the go2rtc app see it. No `noexec` problem was observed.
+
+1. Install the "Terminal & SSH" (or "Advanced SSH & Web Terminal") app and open its terminal.
+2. Download and check the binary (`uname -m` shows `x86_64` for the amd64 file; for `aarch64` use
+   `iwfcam-bridge-linux-arm64`, for `armv7l` `iwfcam-bridge-linux-arm`; both untested):
+
+   ```sh
+   cd /config && curl -fsSL -o iwfcam-bridge https://github.com/J0EK3R/iwfcam-bridge/releases/latest/download/iwfcam-bridge-linux-amd64 && chmod +x iwfcam-bridge && ./iwfcam-bridge --version
+   ```
+
+   To verify the checksum, download `SHA256SUMS` from the same release and compare it with `sha256sum iwfcam-bridge`.
+3. Optional quick test without go2rtc (writes 10 s of raw MJPEG):
+   `timeout 10 /config/iwfcam-bridge --ip 192.168.1.50 --output - > /tmp/cam.mjpeg`
+4. Only if your camera does not use `8888` or an empty password: create `/config/iwfcam.pass` with the camera
+   password in the first line and add `--password-file /config/iwfcam.pass` to the command below.
+5. Add the streams to `/config/go2rtc.yaml` (the second one is the H.264 stream for browsers, see above):
 
    ```yaml
    streams:
-     cam1: exec:/config/iwfcam-bridge --ip 192.168.1.50 --password-file /config/iwfcam.pass --output {output}#killsignal=15#killtimeout=5
+     cam1: exec:/config/iwfcam-bridge --ip 192.168.1.50 --output {output}#killsignal=15#killtimeout=5
+     cam1_h264: ffmpeg:cam1#video=h264#audio=opus
    ```
 
-4. Restart the add-on and open `cam1` in the go2rtc web UI.
+6. Restart the app (Settings -> Apps -> go2rtc -> Restart) and open `cam1_h264` in the go2rtc web UI.
 
-If the process does not start, check that the folder is not mounted `noexec` (the add-on log then says
-"permission denied") and that the architecture matches (`uname -m` shows `aarch64` for the arm64 build).
-This add-on setup could not be tested here; the same command line was tested with a plain go2rtc binary.
+If the process does not start, check the app log: "permission denied" points to a `noexec` mount, "exec format
+error" to the wrong architecture.
 
 ## go2rtc as plain install (for example in a Proxmox VM)
 

@@ -55,7 +55,7 @@ Prefer the environment variable or the password file. What the bridge tries:
   logins could trigger a lock-out on some cameras (not observed so far).
 - The password can be at most 15 bytes (longer ones exit with code 2) and is never written to the logs.
 
-Setup for the Home Assistant add-on, a plain install (for example a Proxmox VM) and Docker is described in
+Setup for the Home Assistant go2rtc app, a plain install (for example a Proxmox VM) and Docker is described in
 [docs/go2rtc.md](docs/go2rtc.md); the wire protocol in [docs/protocol.md](docs/protocol.md).
 
 ## Releases

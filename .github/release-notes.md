@@ -6,8 +6,8 @@ Tested: gofmt clean, go vet, unit/integration tests with the race detector passe
 
 | File | Platform |
 | --- | --- |
-| `iwfcam-bridge-linux-amd64` | x86-64 VM / PC |
-| `iwfcam-bridge-linux-arm64` | Raspberry Pi, HA OS on arm64 |
+| `iwfcam-bridge-linux-amd64` | x86-64 VM / PC, HA OS on x86-64 |
+| `iwfcam-bridge-linux-arm64` | Raspberry Pi, HA OS on arm64 (untested) |
 | `iwfcam-bridge-linux-arm` | Raspberry Pi 32-bit OS (armv7 and newer; not Pi Zero / Pi 1; compile-checked only, not run yet) |
 | `iwfcam-bridge-windows-amd64.exe` | Windows 10/11 x64 (tested standalone; go2rtc on Windows not yet tested) |
 | `iwfcam-bridge-android-arm64` | Termux / Android box (command line, not an app; compile-checked only, not run yet) |
