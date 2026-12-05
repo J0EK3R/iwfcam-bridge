@@ -87,7 +87,9 @@ This add-on setup could not be tested here; the same command line was tested wit
 ## go2rtc as plain install (for example in a Proxmox VM)
 
 Tested (Proxmox VM, x86_64, go2rtc 1.10.0 as systemd service): the exec source with
-`#killsignal=15#killtimeout=5` works, and the bridge reconnects after a camera power cycle. The Proxmox web
+`#killsignal=15#killtimeout=5` works (`systemctl restart go2rtc` stops the bridge cleanly and the stream is back right
+after the restart), and the bridge reconnects after a camera power cycle. go2rtc's stream view shows the bridge
+(127.0.0.1) publishing RTSP with MJPEG and PCMU (`pcm_mulaw`) tracks. The Proxmox web
 console pastes only single lines: use SSH, or the one-line forms of the commands below.
 
 1. Copy the binary and make it executable:
