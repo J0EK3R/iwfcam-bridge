@@ -46,6 +46,7 @@ type Stats struct {
 	FramesDropped atomic.Uint64 // incomplete frames that were discarded
 	AudioPackets  atomic.Uint64
 	Bytes         atomic.Uint64 // received payload bytes
+	NakItems      atomic.Uint64 // fragments requested again
 }
 
 // Config configures a session.
@@ -61,9 +62,12 @@ type Config struct {
 	// Passwords, when non-empty, lists the candidates tried in this order during
 	// login instead of Password (see session.login for the exact attempt order).
 	Passwords  []string
-	PlainOnly  bool   // never send the hashed password form
-	Audio      bool   // request audio as well as video
-	NoTimeSync bool   // do not set the camera clock
+	PlainOnly  bool // never send the hashed password form
+	Audio      bool // request audio as well as video
+	NoTimeSync bool // do not set the camera clock
+	// NAK requests missing video fragments again (about every 20 ms, bounded
+	// retries, see Reassembler.Missing).
+	NAK        bool
 	SearchPort int    // UDP port of the search service (default 10104)
 	InfoPort   int    // UDP port of the device info service (default 17900)
 	Broadcast  string // broadcast address of the search (default 255.255.255.255)
@@ -389,12 +393,16 @@ func (s *session) live(ctx context.Context) error {
 	s.started = true
 
 	lastRecv, nextBeat, nextLive := now, now.Add(cfg.Heartbeat), now.Add(cfg.LiveRetry)
+	nextNak := now.Add(nakInterval)
 	sawVideo := false
 	buf := make([]byte, 65535)
 	for ctx.Err() == nil {
 		// Wake up at the next timer, but at least every 200 ms so that a
 		// cancelled context is noticed quickly.
 		wake := minTime(minTime(nextBeat, nextLive), lastRecv.Add(cfg.Silence))
+		if cfg.NAK {
+			wake = minTime(wake, nextNak)
+		}
 		_ = s.conn.SetReadDeadline(minTime(wake, time.Now().Add(200*time.Millisecond)))
 		n, src, err := s.conn.ReadFromUDPAddrPort(buf)
 		now = time.Now()
@@ -413,6 +421,12 @@ func (s *session) live(ctx context.Context) error {
 		}
 		if now.Sub(lastRecv) >= cfg.Silence {
 			return ErrSilence
+		}
+		if cfg.NAK && !now.Before(nextNak) {
+			if err := s.sendNaks(now); err != nil {
+				return err
+			}
+			nextNak = now.Add(nakInterval)
 		}
 		if !now.Before(nextBeat) {
 			s.heartbeat++
@@ -433,6 +447,22 @@ func (s *session) live(ctx context.Context) error {
 		}
 		s.reasm.Expire(now)
 	}
+	return nil
+}
+
+// nakInterval is how often missing fragments are requested (the app sends its
+// ACK/NAK lists every 40 ms; recovery must beat the next frame, so we check twice as often).
+const nakInterval = 20 * time.Millisecond
+
+// sendNaks requests the fragments the reassembler is still missing.
+func (s *session) sendNaks(now time.Time) error {
+	items := s.reasm.Missing(now)
+	for _, rec := range BuildNak(s.id, &s.acks, items) {
+		if err := s.send(rec); err != nil {
+			return err
+		}
+	}
+	s.cfg.Stats.NakItems.Add(uint64(len(items)))
 	return nil
 }
 

@@ -163,3 +163,30 @@ func BuildAck(session uint32, counter *uint8, ids []uint16) [][]byte {
 	}
 	return out
 }
+
+// NakItem names one missing video fragment.
+type NakItem struct {
+	FrameID uint16
+	Index   uint16 // fragment index inside the frame
+}
+
+// BuildNak returns the retransmit request: a type 4 record in the layout of
+// BuildAck whose items are NAKs (00 00 00 00 | u16 frame id | u16 fragment
+// index). The camera answers by sending the named fragments again.
+func BuildNak(session uint32, counter *uint8, items []NakItem) [][]byte {
+	var out [][]byte
+	for len(items) > 0 {
+		n := min(len(items), maxAckItems)
+		*counter++
+		b := binary.LittleEndian.AppendUint32(nil, session)
+		b = append(b, *counter, 0, 0, byte(n))
+		for _, it := range items[:n] {
+			b = append(b, 0, 0, 0, 0)
+			b = binary.LittleEndian.AppendUint16(b, it.FrameID)
+			b = binary.LittleEndian.AppendUint16(b, it.Index)
+		}
+		out = append(out, buildRecord(RecordAck, b))
+		items = items[n:]
+	}
+	return out
+}

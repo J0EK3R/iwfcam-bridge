@@ -73,6 +73,7 @@ func Run(ctx context.Context, cfg Config) error {
 
 	conv := newConverter(cfg.Sink, log)
 	go logStats(ctx, log, stats, cfg.StatsEvery)
+	defer logTotals(log, stats) // one summary line when the bridge ends
 
 	// Report the accepted password right after the login, not when the
 	// session ends, and narrow reconnects down to it.
@@ -141,6 +142,18 @@ func fatalError(err error) error {
 	return nil
 }
 
+// logTotals writes the cumulative counters once (frames received, frames lost
+// and the share of lost frames), e.g. to compare runs.
+func logTotals(log *slog.Logger, st *protocol.Stats) {
+	ok, dropped := st.VideoFrames.Load(), st.FramesDropped.Load()
+	ratio := 0.0
+	if ok+dropped > 0 {
+		ratio = float64(dropped) / float64(ok+dropped)
+	}
+	log.Info("totals", "frames", ok, "dropped", dropped, "dropped_ratio", fmt.Sprintf("%.4f", ratio),
+		"nak_items", st.NakItems.Load(), "bad_datagrams", st.BadDatagrams.Load())
+}
+
 // logStats writes one statistics line every interval until ctx ends.
 func logStats(ctx context.Context, log *slog.Logger, st *protocol.Stats, every time.Duration) {
 	t := time.NewTicker(every)
@@ -155,7 +168,7 @@ func logStats(ctx context.Context, log *slog.Logger, st *protocol.Stats, every t
 			log.Info("stats",
 				"frames", frames, "fps", fmt.Sprintf("%.1f", float64(frames-lastFrames)/every.Seconds()),
 				"dropped", st.FramesDropped.Load(), "audio_packets", st.AudioPackets.Load(),
-				"bad_datagrams", st.BadDatagrams.Load(), "bytes", st.Bytes.Load())
+				"bad_datagrams", st.BadDatagrams.Load(), "nak_items", st.NakItems.Load(), "bytes", st.Bytes.Load())
 			lastFrames = frames
 		}
 	}

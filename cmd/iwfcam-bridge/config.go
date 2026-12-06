@@ -42,6 +42,7 @@ type Config struct {
 	Heartbeat   time.Duration // heartbeat interval
 	Silence     time.Duration // silence watchdog
 	NoTimeSync  bool          // do not set the camera clock
+	NAK         bool          // request lost video fragments again
 	ShowVersion bool          // print the version and exit
 }
 
@@ -171,6 +172,7 @@ func parseConfig(args []string, lookup func(string) (string, bool), out io.Write
 	fs.DurationVar(&c.Heartbeat, "heartbeat", 2*time.Second, "heartbeat interval")
 	fs.DurationVar(&c.Silence, "silence-timeout", 10*time.Second, "reconnect when the camera sends nothing for this long")
 	fs.BoolVar(&c.NoTimeSync, "no-time-sync", false, "do not set the camera clock")
+	fs.BoolVar(&c.NAK, "nak", true, "request lost video fragments again (--nak=false switches it off)")
 	fs.BoolVar(&c.ShowVersion, "version", false, "print the version and exit")
 
 	if err := fs.Parse(args); err != nil {

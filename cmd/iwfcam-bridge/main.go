@@ -116,7 +116,7 @@ func newSink(cfg Config, stdout io.Writer, log *slog.Logger) (output.Sink, error
 // sessionConfig maps the command line settings of the stream mode to the protocol session.
 func sessionConfig(cfg Config) protocol.Config {
 	pc := cfg.protocolConfig()
-	pc.Audio, pc.NoTimeSync = cfg.Audio, cfg.NoTimeSync
+	pc.Audio, pc.NoTimeSync, pc.NAK = cfg.Audio, cfg.NoTimeSync, cfg.NAK
 	pc.Heartbeat, pc.Silence = cfg.Heartbeat, cfg.Silence
 	return pc
 }

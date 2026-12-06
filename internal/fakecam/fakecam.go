@@ -43,6 +43,11 @@ type Config struct {
 	NoPush bool
 	// DropClasses lists control classes that are never answered.
 	DropClasses []uint32
+	// LossEvery drops every Nth video fragment with index >= 1 on its first
+	// transmission (0: no loss). Dropped fragments are kept and resent when the
+	// client requests them with a NAK, unless NoRetransmit is set.
+	LossEvery    int
+	NoRetransmit bool
 	// BatteryPush sends the unsolicited battery record (class 0xd, sub 9) every 200 ms.
 	BatteryPush bool
 }
@@ -85,6 +90,9 @@ type Cam struct {
 	sessions map[uint32]bool // session ids in use (Slots mode)
 	state    State
 	received []Cmd
+	sent     map[uint16][][]byte // fragment records of recent frames (retransmit store)
+	lossN    int                 // fragment counter for LossEvery
+	nakItems int                 // NAK items received
 
 	wg sync.WaitGroup
 
@@ -121,7 +129,7 @@ func New(cfg Config) (*Cam, error) {
 		search.Close()
 		return nil, err
 	}
-	c := &Cam{cfg: cfg, search: search, info: info, sessions: map[uint32]bool{}}
+	c := &Cam{cfg: cfg, search: search, info: info, sessions: map[uint32]bool{}, sent: map[uint16][][]byte{}}
 	c.state.Brightness, c.state.Contrast = 50, 50
 	if cfg.BatteryPush {
 		c.wg.Add(1)
@@ -384,11 +392,45 @@ func (c *Cam) handleRecords(conn *net.UDPConn, src netip.AddrPort, dg []byte) {
 		case 1:
 			c.handleControl(conn, src, rec)
 		case 4:
-			c.mu.Lock()
-			c.AckItems += int(rec[0x0f])
-			c.mu.Unlock()
+			c.handleAck(conn, src, rec)
 		}
 	}
+}
+
+// handleAck counts ACK items and answers NAK items (00 00 00 00 | u16 frame id
+// | u16 fragment index) with a retransmission of the stored fragment.
+func (c *Cam) handleAck(conn *net.UDPConn, src netip.AddrPort, rec []byte) {
+	if len(rec) < 0x10 {
+		return
+	}
+	items := min(int(rec[0x0f]), (len(rec)-0x10)/8)
+	for i := 0; i < items; i++ {
+		it := rec[0x10+8*i:]
+		if it[0] != 0 { // ACK item
+			c.mu.Lock()
+			c.AckItems++
+			c.mu.Unlock()
+			continue
+		}
+		id, idx := binary.LittleEndian.Uint16(it[4:]), int(binary.LittleEndian.Uint16(it[6:]))
+		c.mu.Lock()
+		c.nakItems++
+		var frag []byte
+		if frags := c.sent[id]; !c.cfg.NoRetransmit && idx < len(frags) {
+			frag = frags[idx]
+		}
+		c.mu.Unlock()
+		if frag != nil {
+			c.write(conn, src, frag)
+		}
+	}
+}
+
+// NakItems returns how many NAK items the camera received.
+func (c *Cam) NakItems() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.nakItems
 }
 
 // handleControl reacts to live, heartbeat and time sync commands.
@@ -511,14 +553,9 @@ func (c *Cam) sendFrame(conn *net.UDPConn, dst netip.AddrPort) {
 	payload = binary.LittleEndian.AppendUint32(payload, uint32(len(jpg)))
 	frag := c.cfg.FragmentBytes
 	count := (len(payload) + frag - 1) / frag
+	records := make([][]byte, count)
 	for i := 0; i < count; i++ {
 		chunk := payload[i*frag : min((i+1)*frag, len(payload))]
-		if i == 1 && drop {
-			c.mu.Lock()
-			c.dropNext = false
-			c.mu.Unlock()
-			continue
-		}
 		b := binary.LittleEndian.AppendUint32(nil, 1) // session id
 		b = binary.LittleEndian.AppendUint16(b, 1)
 		b = binary.LittleEndian.AppendUint16(b, 0) // subtype video
@@ -532,8 +569,35 @@ func (c *Cam) sendFrame(conn *net.UDPConn, dst netip.AddrPort) {
 			b = binary.LittleEndian.AppendUint16(b, 48)
 			b = binary.LittleEndian.AppendUint32(b, ts)
 		}
-		c.write(conn, dst, record(3, append(b, chunk...)))
+		records[i] = record(3, append(b, chunk...))
 	}
+	c.mu.Lock()
+	c.sent[id] = records
+	delete(c.sent, id-32) // keep the last 32 frames
+	c.mu.Unlock()
+	for i, rec := range records {
+		if c.dropFragment(i, drop) {
+			drop = false
+			continue
+		}
+		c.write(conn, dst, rec)
+	}
+}
+
+// dropFragment decides whether fragment i is lost on its first transmission:
+// the one-shot DropNextFragment (fragment 1) or the periodic LossEvery.
+func (c *Cam) dropFragment(i int, dropOnce bool) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if i == 1 && dropOnce {
+		c.dropNext = false
+		return true
+	}
+	if c.cfg.LossEvery > 0 && i >= 1 {
+		c.lossN++
+		return c.lossN%c.cfg.LossEvery == 0
+	}
+	return false
 }
 
 // sendAudio sends one 516-byte ADPCM block whose header predictor is n (so the

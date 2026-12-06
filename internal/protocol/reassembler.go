@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"sort"
 	"time"
 )
 
@@ -39,8 +40,29 @@ type pending struct {
 	header   *FrameHeader
 	chunks   [][]byte // by fragment index; nil = missing
 	received int
-	last     time.Time // arrival of the last new fragment
+	last     time.Time        // arrival of the last new fragment
+	first    time.Time        // arrival of the first fragment
+	naks     map[int]nakState // retransmit requests per fragment index
 }
+
+// nakState tracks the retransmit requests of one missing fragment.
+type nakState struct {
+	count int       // requests sent so far
+	last  time.Time // time of the last request
+}
+
+// NAK policy: a gap is requested when the frame saw no new fragment for
+// nakDelay (fragments may be reordered), each fragment at most nakMaxTries
+// times, nakRetry apart, only while the frame is younger than nakWindow, and
+// at most nakMaxItems fragments per call (rate limit; the session calls about
+// every 40 ms like the app does).
+const (
+	nakDelay    = 10 * time.Millisecond
+	nakRetry    = 40 * time.Millisecond
+	nakMaxTries = 3
+	nakWindow   = 500 * time.Millisecond
+	nakMaxItems = 64
+)
 
 // Reassembler collects fragments into frames. It is not safe for concurrent use.
 type Reassembler struct {
@@ -80,7 +102,7 @@ func (r *Reassembler) Add(f *VideoFragment, now time.Time) *Frame {
 		if len(r.frames) >= maxInFlight {
 			r.evictOldest()
 		}
-		p = &pending{last: now}
+		p = &pending{last: now, first: now}
 		r.frames[f.FrameID] = p
 	}
 	if f.Header != nil {
@@ -123,6 +145,57 @@ func (p *pending) store(f *VideoFragment, st *ReassemblerStats) bool {
 	p.chunks[idx] = append([]byte{}, f.Data...) // never nil, even for empty data
 	p.received++
 	return true
+}
+
+// Missing returns the fragments to request again (see the NAK policy above)
+// and records the requests. A frame whose header fragment is missing asks for
+// index 0 only. The oldest frames are served first.
+func (r *Reassembler) Missing(now time.Time) []NakItem {
+	ids := make([]uint16, 0, len(r.frames))
+	for id := range r.frames {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return idNewer(ids[j], ids[i]) })
+	var items []NakItem
+	for _, id := range ids {
+		p := r.frames[id]
+		if now.Sub(p.last) < nakDelay || now.Sub(p.first) > nakWindow {
+			continue
+		}
+		for idx := range p.missingIndices() {
+			if len(items) >= nakMaxItems {
+				return items
+			}
+			st := p.naks[idx]
+			if st.count >= nakMaxTries || (st.count > 0 && now.Sub(st.last) < nakRetry) {
+				continue
+			}
+			if p.naks == nil {
+				p.naks = map[int]nakState{}
+			}
+			p.naks[idx] = nakState{count: st.count + 1, last: now}
+			items = append(items, NakItem{FrameID: id, Index: uint16(idx)})
+		}
+	}
+	return items
+}
+
+// missingIndices lists the fragment indices not received yet, in ascending
+// order (only index 0 while the header is unknown).
+func (p *pending) missingIndices() func(yield func(int) bool) {
+	return func(yield func(int) bool) {
+		if p.header == nil {
+			if len(p.chunks) == 0 || p.chunks[0] == nil {
+				yield(0)
+			}
+			return
+		}
+		for i, c := range p.chunks {
+			if c == nil && !yield(i) {
+				return
+			}
+		}
+	}
 }
 
 // complete assembles a finished frame, supersedes older frames and returns it.
