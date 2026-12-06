@@ -88,6 +88,7 @@ type SearchOptions struct {
 	Broadcast string        // broadcast address, default 255.255.255.255
 	Timeout   time.Duration // give up after this long, default 5 s
 	Interval  time.Duration // resend interval of the request, default 500 ms
+	InfoPort  int           // UDP port of the device info service, default 17900
 	// BroadcastAfter is how long unicast is tried alone before the broadcast
 	// is added (only when IP is set), default 2 s.
 	BroadcastAfter time.Duration
@@ -104,6 +105,9 @@ func (o SearchOptions) withDefaults() SearchOptions {
 	}
 	if o.Timeout == 0 {
 		o.Timeout = 5 * time.Second
+	}
+	if o.InfoPort == 0 {
+		o.InfoPort = DefaultInfoPort
 	}
 	if o.Interval == 0 {
 		o.Interval = 500 * time.Millisecond

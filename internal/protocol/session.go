@@ -65,6 +65,7 @@ type Config struct {
 	Audio      bool   // request audio as well as video
 	NoTimeSync bool   // do not set the camera clock
 	SearchPort int    // UDP port of the search service (default 10104)
+	InfoPort   int    // UDP port of the device info service (default 17900)
 	Broadcast  string // broadcast address of the search (default 255.255.255.255)
 	// Timeouts; zero values select the defaults in brackets.
 	SearchTimeout time.Duration // [5 s]

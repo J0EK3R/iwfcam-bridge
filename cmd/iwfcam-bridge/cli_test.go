@@ -30,7 +30,7 @@ func newFake(t *testing.T, cfg fakecam.Config) *fakecam.Cam {
 // stdout and stderr. The common flags point at the fake (loopback).
 func cli(t *testing.T, cam *fakecam.Cam, args ...string) (int, string, string) {
 	t.Helper()
-	full := append([]string{args[0], "--search-port", strconv.Itoa(cam.SearchPort()), "--broadcast", "127.0.0.1", "--search-timeout", "2s"}, args[1:]...)
+	full := append([]string{args[0], "--search-port", strconv.Itoa(cam.SearchPort()), "--info-port", strconv.Itoa(cam.InfoPort()), "--broadcast", "127.0.0.1", "--search-timeout", "2s"}, args[1:]...)
 	var out, errb bytes.Buffer
 	code := run(context.Background(), full, env(map[string]string{"IWFCAM_PASSWORD": "8888"}), &out, &errb)
 	return code, out.String(), errb.String()
@@ -40,12 +40,14 @@ func TestSearchTextAndJSON(t *testing.T) {
 	cam := newFake(t, fakecam.Config{UID: "EXAMPLE-UID"})
 	code, out, _ := cli(t, cam, "search", "--timeout", "600ms")
 	lines := strings.Split(strings.TrimSpace(out), "\n")
-	if code != 0 || len(lines) != 2 || strings.Fields(lines[0])[0] != "UID" || !strings.HasPrefix(lines[1], "EXAMPLE-UID") || !strings.Contains(lines[1], "127.0.0.1") {
+	if code != 0 || len(lines) != 2 || strings.Fields(lines[0])[0] != "UID" || !strings.HasPrefix(lines[1], "EXAMPLE-UID") ||
+		!strings.Contains(lines[1], "127.0.0.1") || !strings.Contains(lines[1], fakecam.InfoMAC) || !strings.Contains(lines[1], fakecam.InfoFirmware) {
 		t.Errorf("code %d output %q", code, out)
 	}
 	code, out, _ = cli(t, cam, "search", "--timeout", "600ms", "--json")
 	var got []searchEntry
-	if err := json.Unmarshal([]byte(out), &got); err != nil || code != 0 || len(got) != 1 || got[0].UID != "EXAMPLE-UID" || int(got[0].Port) != cam.SessionPort() {
+	if err := json.Unmarshal([]byte(out), &got); err != nil || code != 0 || len(got) != 1 || got[0].UID != "EXAMPLE-UID" || int(got[0].Port) != cam.SessionPort() ||
+		got[0].MAC == nil || *got[0].MAC != fakecam.InfoMAC || *got[0].Firmware != fakecam.InfoFirmware {
 		t.Errorf("json %q: %v", out, err)
 	}
 }
@@ -63,8 +65,10 @@ func TestInfoText(t *testing.T) {
 	code, out, errs := cli(t, cam, "info", "--ip", "127.0.0.1")
 	want := `uid:          FAKE-UID-0001
 address:      127.0.0.1
+mac:          02:00:5e:00:53:01
 hardware:     1.2.3.4
 firmware:     1.5.12.0
+fw text:      1.5.12 A BH&C
 battery:      87 % (4150 mV), charging: yes
 sleep mode:   off (idle 60 s)
 wifi:         connected, signal 78 %
@@ -81,7 +85,7 @@ contrast:     50
 func TestInfoJSON(t *testing.T) {
 	cam := newFake(t, fakecam.Config{BatteryPush: true})
 	code, out, _ := cli(t, cam, "info", "--ip", "127.0.0.1", "--json")
-	want := `{"uid":"FAKE-UID-0001","address":"127.0.0.1","hardware":"1.2.3.4","firmware":"1.5.12.0",` +
+	want := `{"uid":"FAKE-UID-0001","address":"127.0.0.1","mac":"02:00:5e:00:53:01","hardware":"1.2.3.4","firmware":"1.5.12.0","firmware_string":"1.5.12 A BH&C",` +
 		`"battery":{"percent":87,"millivolt":4150,"charging":true},"sleep_mode":{"enabled":false,"idle_seconds":60},` +
 		`"wifi":{"connected":true,"signal_percent":78},"night_vision":false,"status_led":true,"brightness":50,"contrast":50}` + "\n"
 	if code != 0 || out != want {
@@ -121,7 +125,7 @@ func TestInfoPartialAndEmpty(t *testing.T) {
 func TestInfoWrongPassword(t *testing.T) {
 	cam := newFake(t, fakecam.Config{})
 	var out, errb bytes.Buffer
-	args := []string{"info", "--ip", "127.0.0.1", "--search-port", strconv.Itoa(cam.SearchPort()), "--broadcast", "127.0.0.1"}
+	args := []string{"info", "--ip", "127.0.0.1", "--search-port", strconv.Itoa(cam.SearchPort()), "--info-port", strconv.Itoa(cam.InfoPort()), "--broadcast", "127.0.0.1"}
 	if code := run(context.Background(), args, env(map[string]string{"IWFCAM_PASSWORD": "nope"}), &out, &errb); code != exitConfig {
 		t.Errorf("code %d, stderr %s", code, errb.String())
 	}
@@ -293,5 +297,23 @@ func TestDispatch(t *testing.T) {
 	out.Reset()
 	if code := run(context.Background(), []string{"--version"}, env(nil), &out, &errb); code != 0 || !strings.HasPrefix(out.String(), "iwfcam-bridge ") {
 		t.Errorf("version: %d %q", code, out.String())
+	}
+}
+
+// TestDiscoveryNeverShowsSecretOrServers covers all outputs and the debug log.
+func TestDiscoveryNeverShowsSecretOrServers(t *testing.T) {
+	cam := newFake(t, fakecam.Config{})
+	for _, a := range [][]string{
+		{"search", "--timeout", "600ms", "--log-level", "debug"},
+		{"search", "--timeout", "600ms", "--json", "--log-level", "debug"},
+		{"info", "--ip", "127.0.0.1", "--log-level", "debug"},
+		{"info", "--ip", "127.0.0.1", "--json", "--log-level", "debug"},
+	} {
+		_, out, errs := cli(t, cam, a...)
+		for _, s := range []string{out, errs} {
+			if strings.Contains(s, fakecam.InfoSecret) || strings.Contains(s, fakecam.InfoServer) {
+				t.Errorf("%v: secret or server name in output", a)
+			}
+		}
 	}
 }

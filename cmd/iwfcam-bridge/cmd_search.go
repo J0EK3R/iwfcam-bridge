@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -16,9 +15,11 @@ import (
 
 // searchEntry is one camera in the JSON output.
 type searchEntry struct {
-	UID  string `json:"uid"`
-	IP   string `json:"ip"`
-	Port uint16 `json:"port"`
+	UID      string  `json:"uid"`
+	IP       string  `json:"ip"`
+	Port     uint16  `json:"port"`
+	MAC      *string `json:"mac"`      // null when the info service did not answer
+	Firmware *string `json:"firmware"` // firmware string of the info service
 }
 
 // cmdSearch runs the search subcommand. Exit codes: 0 at least one camera,
@@ -39,8 +40,8 @@ func cmdSearch(ctx context.Context, args []string, lookup func(string) (string, 
 		fmt.Fprintln(stderr, "iwfcam-bridge:", err)
 		return exitRuntime
 	}
-	cams, err := protocol.SearchAll(ctx, protocol.SearchOptions{
-		IP: cfg.IP, UID: cfg.UID, Port: cfg.SearchPort, Broadcast: cfg.Broadcast,
+	cams, err := protocol.Discover(ctx, protocol.SearchOptions{
+		IP: cfg.IP, UID: cfg.UID, Port: cfg.SearchPort, InfoPort: cfg.InfoPort, Broadcast: cfg.Broadcast,
 		Timeout: timeout, Logger: sc.log,
 	})
 	if err != nil {
@@ -58,15 +59,24 @@ func cmdSearch(ctx context.Context, args []string, lookup func(string) (string, 
 		out := make([]searchEntry, len(cams))
 		for i, c := range cams {
 			out[i] = searchEntry{UID: c.UID, IP: c.Addr().String(), Port: c.Port}
+			if c.Info != nil {
+				out[i].MAC, out[i].Firmware = &c.Info.MAC, &c.Info.Firmware
+			}
 		}
-		enc := json.NewEncoder(stdout)
-		_ = enc.Encode(out)
+		_ = encodeJSON(stdout, out)
 		return exitOK
 	}
 	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "UID\tIP\tPORT")
+	fmt.Fprintln(tw, "UID\tIP\tPORT\tMAC\tFIRMWARE")
 	for _, c := range cams {
-		fmt.Fprintf(tw, "%s\t%s\t%d\n", c.UID, c.Addr(), c.Port)
+		mac, fw, port := "-", "-", "-"
+		if c.Info != nil {
+			mac, fw = c.Info.MAC, c.Info.Firmware
+		}
+		if c.Port != 0 {
+			port = fmt.Sprint(c.Port)
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", c.UID, c.Addr(), port, mac, fw)
 	}
 	_ = tw.Flush()
 	return exitOK

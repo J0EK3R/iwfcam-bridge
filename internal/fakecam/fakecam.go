@@ -70,6 +70,7 @@ const SSID = "TEST-SSID-NOT-FOR-OUTPUT"
 type Cam struct {
 	cfg    Config
 	search *net.UDPConn // answers searches (stands in for UDP 10104)
+	info   *net.UDPConn // device info service (stands in for UDP 17900)
 
 	mu       sync.Mutex
 	session  *net.UDPConn // session service socket; replaced on Reboot
@@ -115,7 +116,12 @@ func New(cfg Config) (*Cam, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &Cam{cfg: cfg, search: search, sessions: map[uint32]bool{}}
+	info, err := net.ListenUDP("udp4", loop)
+	if err != nil {
+		search.Close()
+		return nil, err
+	}
+	c := &Cam{cfg: cfg, search: search, info: info, sessions: map[uint32]bool{}}
 	c.state.Brightness, c.state.Contrast = 50, 50
 	if cfg.BatteryPush {
 		c.wg.Add(1)
@@ -123,15 +129,20 @@ func New(cfg Config) (*Cam, error) {
 	}
 	if err := c.openSession(); err != nil {
 		search.Close()
+		info.Close()
 		return nil, err
 	}
-	c.wg.Add(1)
+	c.wg.Add(2)
 	go c.searchLoop()
+	go c.infoLoop()
 	return c, nil
 }
 
 // SearchPort is the port the fake answers searches on.
 func (c *Cam) SearchPort() int { return c.search.LocalAddr().(*net.UDPAddr).Port }
+
+// InfoPort is the port the fake answers device info requests on.
+func (c *Cam) InfoPort() int { return c.info.LocalAddr().(*net.UDPAddr).Port }
 
 // SessionPort is the current session port (changes on Reboot).
 func (c *Cam) SessionPort() int {
@@ -148,6 +159,7 @@ func (c *Cam) Close() {
 	_ = c.session.Close()
 	c.mu.Unlock()
 	_ = c.search.Close()
+	_ = c.info.Close()
 	c.wg.Wait()
 }
 

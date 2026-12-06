@@ -7,7 +7,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -217,7 +216,7 @@ func cmdSet(ctx context.Context, args []string, lookup func(string) (string, boo
 
 	results, code := applyRequests(ctx, conn, reqs, timeout, !noVerify, stderr)
 	if asJSON {
-		_ = json.NewEncoder(stdout).Encode(map[string]any{"results": results})
+		_ = encodeJSON(stdout, map[string]any{"results": results})
 	} else {
 		for _, r := range results {
 			fmt.Fprintln(stdout, describeResult(r))

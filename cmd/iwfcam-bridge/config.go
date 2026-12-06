@@ -30,6 +30,7 @@ type Common struct {
 	SearchTimeout    time.Duration // time budget of one search
 	LogLevel         slog.Level    // log verbosity
 	SearchPort       int           // UDP search port (hidden, for tests)
+	InfoPort         int           // UDP port of the device info service (hidden, for tests)
 	Broadcast        string        // broadcast address (hidden, for tests)
 }
 
@@ -69,6 +70,7 @@ func addCommonFlags(fs *flag.FlagSet, lookup func(string) (string, bool), c *Com
 	fs.DurationVar(&c.SearchTimeout, "search-timeout", 5*time.Second, "time budget of one camera search")
 	fs.StringVar(&raw.level, "log-level", envStr("IWFCAM_LOG_LEVEL", "info"), "debug, info, warn or error [env IWFCAM_LOG_LEVEL]")
 	fs.IntVar(&c.SearchPort, "search-port", protocol.DefaultSearchPort, "UDP port of the camera search service")
+	fs.IntVar(&c.InfoPort, "info-port", protocol.DefaultInfoPort, "UDP port of the camera device info service")
 	fs.StringVar(&c.Broadcast, "broadcast", "255.255.255.255", "broadcast address used for the search")
 	return raw
 }

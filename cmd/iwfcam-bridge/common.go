@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -41,7 +42,7 @@ func (c *Common) protocolConfig() protocol.Config {
 	}
 	return protocol.Config{
 		IP: c.IP, Host: c.Host, UID: c.UID, Password: c.Password, Passwords: candidates,
-		PlainOnly: c.PlainPassword, SearchPort: c.SearchPort, Broadcast: c.Broadcast,
+		PlainOnly: c.PlainPassword, SearchPort: c.SearchPort, InfoPort: c.InfoPort, Broadcast: c.Broadcast,
 		SearchTimeout: c.SearchTimeout,
 	}
 }
@@ -103,4 +104,12 @@ func (sc *subcommand) openConn(ctx context.Context, stderr io.Writer) (*protocol
 		fmt.Fprintln(stderr, "iwfcam-bridge:", err)
 		return nil, exitRuntime
 	}
+}
+
+// encodeJSON writes v as one JSON line; '&' and '<' stay readable (the output
+// is for people and scripts, not for HTML).
+func encodeJSON(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	return enc.Encode(v)
 }

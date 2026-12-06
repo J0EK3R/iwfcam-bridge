@@ -6,7 +6,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -39,8 +38,10 @@ type infoWifi struct {
 type Info struct {
 	UID         string       `json:"uid"`
 	Address     string       `json:"address"`
+	MAC         *string      `json:"mac"`
 	Hardware    *string      `json:"hardware"`
 	Firmware    *string      `json:"firmware"`
+	FirmwareStr *string      `json:"firmware_string"`
 	Battery     *infoBattery `json:"battery"`
 	SleepMode   *infoSleep   `json:"sleep_mode"`
 	Wifi        *infoWifi    `json:"wifi"`
@@ -72,13 +73,13 @@ func cmdInfo(ctx context.Context, args []string, lookup func(string) (string, bo
 	}
 	defer conn.Close()
 
-	info, answers := collectInfo(ctx, conn, timeout)
+	info, answers := collectInfo(ctx, conn, timeout, sc.common.protocolConfig())
 	if answers == 0 {
 		fmt.Fprintln(stderr, "iwfcam-bridge: the camera answered none of the status requests")
 		return exitRuntime
 	}
 	if asJSON {
-		_ = json.NewEncoder(stdout).Encode(info)
+		_ = encodeJSON(stdout, info)
 	} else {
 		printInfo(stdout, info)
 	}
@@ -87,7 +88,7 @@ func cmdInfo(ctx context.Context, args []string, lookup func(string) (string, bo
 
 // collectInfo sends all reads in parallel and fills the report from whatever
 // arrives within timeout. It returns the number of records that were decoded.
-func collectInfo(ctx context.Context, conn *protocol.Conn, timeout time.Duration) (Info, int) {
+func collectInfo(ctx context.Context, conn *protocol.Conn, timeout time.Duration, pc protocol.Config) (Info, int) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	info := Info{UID: conn.Camera().UID, Address: conn.Addr().String()}
@@ -161,6 +162,17 @@ func collectInfo(ctx context.Context, conn *protocol.Conn, timeout time.Duration
 			return err == nil
 		},
 	}
+	// The device info service (UDP 17900) adds MAC and the firmware string.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		m, err := protocol.QueryInfo(ctx, protocol.SearchOptions{IP: conn.Addr(), InfoPort: pc.InfoPort, Timeout: min(timeout, 1500*time.Millisecond)})
+		if d, ok := m[conn.Addr()]; ok && err == nil {
+			mu.Lock()
+			info.MAC, info.FirmwareStr = &d.MAC, &d.Firmware // not counted: the TEG session must answer
+			mu.Unlock()
+		}
+	}()
 	for kind, apply := range jobs {
 		wg.Add(1)
 		go read(kind, apply)
@@ -209,8 +221,12 @@ func printInfo(w io.Writer, i Info) {
 	}
 	row("uid", i.UID)
 	row("address", i.Address)
+	row("mac", str(i.MAC))
 	row("hardware", str(i.Hardware))
 	row("firmware", str(i.Firmware))
+	if i.FirmwareStr != nil {
+		row("fw text", *i.FirmwareStr)
+	}
 	row("battery", batteryText(i.Battery))
 	if s := i.SleepMode; s != nil {
 		row("sleep mode", fmt.Sprintf("%s (idle %d s)", map[bool]string{true: "on", false: "off"}[s.Enabled], s.IdleSeconds))

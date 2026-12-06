@@ -181,3 +181,47 @@ func (c *Cam) batteryLoop() {
 		c.mu.Unlock()
 	}
 }
+
+// Values of the device info answer (documentation / test values).
+const (
+	InfoMAC      = "02:00:5e:00:53:01"
+	InfoFirmware = "1.5.12 A BH&C"
+	// InfoServer and InfoSecret fill the parts of the answer that must never be
+	// shown: a server name and the credential-like field at 0xe2.
+	InfoServer = "server1.example.test"
+	InfoSecret = "FAKE-FACTORY-SECRET"
+)
+
+// infoLoop answers 8 byte device info requests (00 00 seq type | u32 8).
+func (c *Cam) infoLoop() {
+	defer c.wg.Done()
+	buf := make([]byte, 2048)
+	for {
+		n, src, err := c.info.ReadFromUDPAddrPort(buf)
+		if err != nil {
+			return
+		}
+		if n == 8 && buf[0] == 0 && buf[4] == 8 && !c.cfg.IgnoreSearch {
+			_, _ = c.info.WriteToUDPAddrPort(c.infoReply(buf[2]), src)
+		}
+	}
+}
+
+// infoReply builds the 240 byte answer: type 5, seq, length 0xf0, IPv4 at
+// 0x14, netmask 0x18, gateway 0x20, MAC 0x24, firmware 0x2c, server names at
+// 0x3c/0x5c/0x7c/0x9c, UID at 0xbc and the credential-like string at 0xe2.
+func (c *Cam) infoReply(seq byte) []byte {
+	b := make([]byte, 0xf0)
+	b[0], b[2], b[4] = 5, seq, 0xf0
+	copy(b[0x14:], []byte{127, 0, 0, 1})
+	copy(b[0x18:], []byte{255, 255, 255, 0})
+	copy(b[0x20:], []byte{127, 0, 0, 254})
+	copy(b[0x24:], []byte{0x02, 0x00, 0x5e, 0x00, 0x53, 0x01})
+	copy(b[0x2c:], InfoFirmware+",")
+	for _, off := range []int{0x3c, 0x5c, 0x7c, 0x9c} {
+		copy(b[off:], InfoServer)
+	}
+	copy(b[0xbc:], c.cfg.UID)
+	copy(b[0xe2:], InfoSecret)
+	return b
+}
