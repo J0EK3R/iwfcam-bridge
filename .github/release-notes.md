@@ -2,6 +2,13 @@ iwfcam-bridge @TAG@
 
 LAN bridge that makes an iWFCam camera (UDP "TEG" protocol, no cloud) available as a go2rtc source via `exec:`.
 
+New in this version:
+
+- The session now logs out when it ends, so the camera's session slot is freed at once (8 slots).
+- `--ip` accepts a host name, resolved at every (re)connect.
+- Commands `search`, `info` and `set`: list cameras, read the status (battery, Wi-Fi signal, night vision, LED, brightness, contrast), change night vision, status LED, brightness, contrast, flip and mirror. See `docs/cli.md`.
+- Experimental `--nak`: lost video fragments are requested again (off by default; the tested cameras did not react).
+
 Tested: gofmt clean, go vet, unit/integration tests with the race detector passed in CI for this tag. Run on real hardware: linux/amd64 (go2rtc in a Proxmox VM) and windows/amd64 (standalone, no go2rtc); arm64, armv7 and android are compile-checked only.
 
 | File | Platform |

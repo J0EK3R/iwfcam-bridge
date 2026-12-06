@@ -7,9 +7,15 @@ The camera can stay blocked from the internet.
 
 - Talks to the camera on the local network only: search, login, live stream.
 - MJPEG video and IMA-ADPCM audio (converted to PCMU), published to go2rtc over RTSP; raw MJPEG on stdout as an option.
+- `--ip` accepts an address or a host name.
+- Command line tools `search`, `info` and `set`: find cameras, read the status, change night vision, status LED, brightness, contrast, flip and mirror (see [docs/cli.md](docs/cli.md)).
 - Finds the camera again after it restarts (its UDP port changes), reconnects automatically.
 - Single static binary for linux/amd64, linux/arm64, linux/arm (armv7), windows/amd64 and android/arm64, no ffmpeg needed.
 - H.264 cameras are not supported yet.
+
+## Command line
+
+Stream options and the `search` / `info` / `set` commands: [docs/cli.md](docs/cli.md).
 
 ## Build
 

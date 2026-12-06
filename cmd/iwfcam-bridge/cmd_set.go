@@ -107,6 +107,10 @@ func buildRequests(night, led, brightness, contrast string, flip, mirror bool) (
 	return reqs, nil
 }
 
+// readBackWait is how long a read-back request waits for its answer (a busy
+// camera can need more than a second).
+const readBackWait = 2500 * time.Millisecond
+
 // settleDelay is the pause before the state is read a second time after a
 // mismatch (the camera may need a moment to apply a value).
 const settleDelay = 300 * time.Millisecond
@@ -117,7 +121,7 @@ func verifySettings(check func(protocol.Settings) (any, bool)) func(context.Cont
 	return func(ctx context.Context, c *protocol.Conn, mark int, _ time.Duration) (any, bool, error) {
 		rec, err := c.WaitFor(ctx, protocol.ReadSettings, mark, 1500*time.Millisecond)
 		if err != nil { // no push: ask for the settings once
-			if rec, err = c.Read(ctx, protocol.ReadSettings, time.Second); err != nil {
+			if rec, err = c.Read(ctx, protocol.ReadSettings, readBackWait); err != nil {
 				return nil, false, err
 			}
 		}
@@ -133,7 +137,7 @@ func verifySettings(check func(protocol.Settings) (any, bool)) func(context.Cont
 			}
 			if attempt == 0 { // re-read once: the camera may need a moment
 				sleep(ctx, settleDelay)
-				if rec, err = c.Read(ctx, protocol.ReadSettings, time.Second); err != nil {
+				if rec, err = c.Read(ctx, protocol.ReadSettings, readBackWait); err != nil {
 					return obs, false, err
 				}
 			}
@@ -150,7 +154,7 @@ func verifyParams(want int, pick func(protocol.StreamParams) *int) func(context.
 			if attempt > 0 {
 				sleep(ctx, settleDelay)
 			}
-			rec, err := c.Read(ctx, protocol.ReadStreamParams, time.Second)
+			rec, err := c.Read(ctx, protocol.ReadStreamParams, readBackWait)
 			if err != nil {
 				return obs, false, err
 			}

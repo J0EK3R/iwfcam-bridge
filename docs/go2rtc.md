@@ -225,7 +225,7 @@ iwfcam-bridge --ip <camera> --output <rtsp-url | ->  [options]
 
 | Option | Environment | Default | Meaning |
 |---|---|---|---|
-| `--ip` | `IWFCAM_IP` | | Camera IPv4 address. Without it the bridge searches by broadcast and needs `--uid`. |
+| `--ip` | `IWFCAM_IP` | | Camera IPv4 address or host name (resolved at every connect). Without it the bridge searches by broadcast and needs `--uid`. |
 | `--uid` | `IWFCAM_UID` | | Camera UID (broadcast search filter). |
 | `--password` | `IWFCAM_PASSWORD` | none: `8888`, then empty | Camera password. Visible in `ps`; prefer the environment. An explicitly empty value is a configured (empty) password. |
 | `--password-file` | `IWFCAM_PASSWORD_FILE` | | Read the password from the first line of a file. |
@@ -235,6 +235,7 @@ iwfcam-bridge --ip <camera> --output <rtsp-url | ->  [options]
 | `--search-timeout` | | `5s` | Time budget of one search. |
 | `--heartbeat` | | `2s` | Heartbeat interval. |
 | `--silence-timeout` | | `10s` | Reconnect when the camera sends nothing for this long. |
+| `--nak` | | off | Experimental: request lost video fragments again (no measurable effect on the tested cameras). |
 | `--no-time-sync` | | off | Do not set the camera clock on login. |
 | `--log-level` | `IWFCAM_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error`. Logs go to stderr. |
 | `--version` | | | Print the version. |
@@ -245,6 +246,8 @@ empty password. It logs a warning when `8888` worked and an info when the empty 
 that candidate for reconnects. Any configured password, including an explicitly empty one (`IWFCAM_PASSWORD=`),
 is the only candidate. Attempt order: `8888` hashed, `8888` plain, empty hashed, empty plain (at most 4 login
 attempts per round, 2 with a configured password); the bridge gives up after 3 rounds in which every attempt was rejected.
+
+The subcommands `search`, `info` and `set` and the shared options are described in [cli.md](cli.md).
 
 Precedence: command line, then environment, then default (`--password` beats `--password-file` beats
 `IWFCAM_PASSWORD`). Exit codes: 0 clean stop, 1 runtime error, 2 configuration or login error.

@@ -172,7 +172,7 @@ func parseConfig(args []string, lookup func(string) (string, bool), out io.Write
 	fs.DurationVar(&c.Heartbeat, "heartbeat", 2*time.Second, "heartbeat interval")
 	fs.DurationVar(&c.Silence, "silence-timeout", 10*time.Second, "reconnect when the camera sends nothing for this long")
 	fs.BoolVar(&c.NoTimeSync, "no-time-sync", false, "do not set the camera clock")
-	fs.BoolVar(&c.NAK, "nak", true, "request lost video fragments again (--nak=false switches it off)")
+	fs.BoolVar(&c.NAK, "nak", false, "experimental: request lost video fragments again (the tested cameras do not react)")
 	fs.BoolVar(&c.ShowVersion, "version", false, "print the version and exit")
 
 	if err := fs.Parse(args); err != nil {
