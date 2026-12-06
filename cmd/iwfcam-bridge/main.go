@@ -2,8 +2,13 @@
 // vendor servers) and publishes its video and audio to go2rtc: go2rtc starts
 // the program with an exec: source and passes its RTSP URL as {output}.
 //
-// Exit codes: 0 clean stop, 1 runtime error, 2 configuration or login error.
-// Logs go to stderr; stdout carries media only in "--output -" mode.
+// Subcommands: search, info and set (see docs/cli.md); without a subcommand the
+// program streams as before.
+//
+// Exit codes: 0 clean stop / success, 1 runtime error, 2 configuration or login
+// error, 3 (set only) acknowledged but not confirmed by read-back.
+// Logs go to stderr; stdout carries media only in "--output -" mode and the
+// results of the subcommands.
 package main
 
 import (
@@ -14,6 +19,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 
 	"iwfcam-bridge/internal/bridge"
 	"iwfcam-bridge/internal/output"
@@ -25,9 +31,10 @@ var version = "dev"
 
 // Process exit codes.
 const (
-	exitOK      = 0
-	exitRuntime = 1
-	exitConfig  = 2
+	exitOK          = 0
+	exitRuntime     = 1
+	exitConfig      = 2
+	exitUnconfirmed = 3 // set: acknowledged, but the read-back differs
 )
 
 func main() {
@@ -42,6 +49,9 @@ func main() {
 
 // run is main without process globals: it returns the exit code.
 func run(ctx context.Context, args []string, lookup func(string) (string, bool), stdout, stderr io.Writer) int {
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		return runSubcommand(ctx, args[0], args[1:], lookup, stdout, stderr)
+	}
 	cfg, err := parseConfig(args, lookup, stderr)
 	if err != nil {
 		if !errors.Is(err, errUsage) { // flag already printed its own message
@@ -103,17 +113,10 @@ func newSink(cfg Config, stdout io.Writer, log *slog.Logger) (output.Sink, error
 	return output.NewRTSP(output.RTSPOptions{URL: cfg.Output, Audio: cfg.Audio, Logger: log})
 }
 
-// sessionConfig maps the command line settings to the protocol session.
+// sessionConfig maps the command line settings of the stream mode to the protocol session.
 func sessionConfig(cfg Config) protocol.Config {
-	// Without any configured password try the factory default, then the empty one.
-	var candidates []string
-	if !cfg.PasswordSet {
-		candidates = []string{protocol.DefaultCameraPassword, ""}
-	}
-	return protocol.Config{
-		IP: cfg.IP, UID: cfg.UID, Password: cfg.Password, Passwords: candidates, PlainOnly: cfg.PlainPassword,
-		Audio: cfg.Audio, NoTimeSync: cfg.NoTimeSync, SearchPort: cfg.SearchPort,
-		Broadcast: cfg.Broadcast, SearchTimeout: cfg.SearchTimeout,
-		Heartbeat: cfg.Heartbeat, Silence: cfg.Silence,
-	}
+	pc := cfg.protocolConfig()
+	pc.Audio, pc.NoTimeSync = cfg.Audio, cfg.NoTimeSync
+	pc.Heartbeat, pc.Silence = cfg.Heartbeat, cfg.Silence
+	return pc
 }

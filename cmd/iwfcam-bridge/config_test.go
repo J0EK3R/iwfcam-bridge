@@ -47,7 +47,7 @@ func TestParseConfigErrors(t *testing.T) {
 	tests := map[string][]string{
 		"no output":     {"--ip", "192.0.2.1"},
 		"bad output":    {"--ip", "192.0.2.1", "--output", "http://x"},
-		"bad ip":        {"--ip", "camera.local", "--output", "-"},
+		"bad ip":        {"--ip", "camera local", "--output", "-"},
 		"ipv6":          {"--ip", "::1", "--output", "-"},
 		"bad audio":     {"--ip", "192.0.2.1", "--output", "-", "--audio", "maybe"},
 		"bad level":     {"--ip", "192.0.2.1", "--output", "-", "--log-level", "loud"},

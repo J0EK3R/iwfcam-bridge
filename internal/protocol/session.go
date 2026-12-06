@@ -114,9 +114,9 @@ type Result struct {
 // resolveTimeout bounds one host name lookup.
 const resolveTimeout = 5 * time.Second
 
-// resolveHost returns a copy of c whose IP is the current address of Host (c
+// ResolveHost returns a copy of c whose IP is the current address of Host (c
 // itself when no Host is set). A failed lookup is a retryable ErrResolve.
-func (c Config) resolveHost(ctx context.Context) (Config, error) {
+func (c Config) ResolveHost(ctx context.Context, log *slog.Logger) (Config, error) {
 	if c.Host == "" {
 		return c, nil
 	}
@@ -131,7 +131,7 @@ func (c Config) resolveHost(ctx context.Context) (Config, error) {
 		return c, fmt.Errorf("%w: %s: %v", ErrResolve, c.Host, err)
 	}
 	c.IP = addr.Unmap()
-	c.Logger.Info("host resolved", "host", c.Host, "ip", c.IP)
+	log.Info("host resolved", "host", c.Host, "ip", c.IP)
 	return c, nil
 }
 
@@ -190,7 +190,7 @@ func openSession(ctx context.Context, cfg Config, h Handler) (*session, Result, 
 		}
 	}
 	log := cfg.Logger
-	cfg, err := cfg.resolveHost(ctx)
+	cfg, err := cfg.ResolveHost(ctx, log)
 	if err != nil {
 		return nil, res, err
 	}

@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"sort"
 	"strings"
 	"time"
 )
@@ -194,4 +195,70 @@ func minTime(a, b time.Time) time.Time {
 		return a
 	}
 	return b
+}
+
+// Found is one camera that answered SearchAll.
+type Found struct {
+	Camera
+	Src netip.Addr // source address of the reply datagram
+}
+
+// Addr returns the camera's LAN address: the address field of the reply, or the
+// datagram source when the field is empty.
+func (f Found) Addr() netip.Addr {
+	if f.IP.IsValid() && !f.IP.IsUnspecified() {
+		return f.IP
+	}
+	return f.Src.Unmap()
+}
+
+// SearchAll sends the search request every Interval for the whole Timeout (to
+// the broadcast address, or unicast to IP when one is configured) and returns
+// every camera that answered, once per UID (once per address when the reply
+// has no UID), sorted by address. An empty result is not an error. A UID in the
+// options filters the replies.
+func SearchAll(ctx context.Context, o SearchOptions) ([]Found, error) {
+	o = o.withDefaults()
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{})
+	if err != nil {
+		return nil, fmt.Errorf("search socket: %w", err)
+	}
+	defer conn.Close()
+
+	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
+	defer cancel()
+	req := BuildSearchRequest()
+	seen := map[string]bool{}
+	var found []Found
+	nextSend := time.Now()
+	deadline := nextSend.Add(o.Timeout)
+	buf := make([]byte, 2048)
+	for ctx.Err() == nil {
+		if !time.Now().Before(nextSend) {
+			sendSearch(conn, req, o, false)
+			nextSend = time.Now().Add(o.Interval)
+		}
+		_ = conn.SetReadDeadline(minTime(nextSend, deadline))
+		n, src, err := conn.ReadFromUDPAddrPort(buf)
+		if err != nil {
+			continue // deadline: the loop re-checks ctx and the send timer
+		}
+		cam, err := ParseSearchReply(buf[:n])
+		if err != nil || !matchesSearch(cam, src.Addr(), o) {
+			continue
+		}
+		key := cam.UID
+		if key == "" {
+			key = src.Addr().String()
+		}
+		if !seen[key] {
+			seen[key] = true
+			found = append(found, Found{Camera: cam, Src: src.Addr()})
+		}
+	}
+	if err := context.Cause(ctx); err != nil && !errors.Is(err, context.DeadlineExceeded) {
+		return found, err // the parent was cancelled
+	}
+	sort.Slice(found, func(i, j int) bool { return found[i].Addr().Less(found[j].Addr()) })
+	return found, nil
 }

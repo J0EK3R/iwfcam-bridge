@@ -12,6 +12,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"sync"
 	"time"
@@ -315,3 +316,6 @@ func (c *Conn) Write(ctx context.Context, cmd Cmd, wait time.Duration) (WriteRes
 		wait -= slice
 	}
 }
+
+// Addr returns the address of the camera this Conn talks to.
+func (c *Conn) Addr() netip.Addr { return c.s.cam.Addr() }
