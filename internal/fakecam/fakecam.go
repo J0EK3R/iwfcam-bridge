@@ -13,6 +13,7 @@ import (
 	"image/jpeg"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 )
@@ -28,7 +29,42 @@ type Config struct {
 	AudioPeriod   time.Duration // time between audio blocks (default 60 ms)
 	FragmentBytes int           // chunk size (default 1032 like the real camera)
 	IgnoreSearch  bool          // do not answer unicast searches (broadcast test)
+
+	// Slots limits the number of simultaneous sessions (login result 2 when all
+	// are used); a slot is only freed by a logout (class 3, sub 1). Zero keeps
+	// the legacy behaviour: unlimited logins, session id always 1.
+	Slots int
+	// NoAck swallows every settings write without any answer.
+	NoAck bool
+	// Revert acknowledges settings writes (and pushes the settings) but does not
+	// change the state, like a camera that refuses the new value.
+	Revert bool
+	// NoPush suppresses the unsolicited 0x13/1 settings push after a write.
+	NoPush bool
+	// DropClasses lists control classes that are never answered.
+	DropClasses []uint32
+	// BatteryPush sends the unsolicited battery record (class 0xd, sub 9) every 200 ms.
+	BatteryPush bool
 }
+
+// Cmd is a control record received from the client (heartbeats excluded).
+type Cmd struct {
+	Class, Sub uint32
+	Payload    []byte
+}
+
+// State is the camera state changed by the settings commands.
+type State struct {
+	IR                     bool // night vision (IR LED) on
+	LEDOff                 bool // status LED switched off
+	Brightness, Contrast   int
+	FlipCount, MirrorCount int // flip and mirror are toggles: only counted
+	Logouts                int
+}
+
+// SSID is the fake neighbouring network name placed in the Wi-Fi record; tests
+// assert that it never shows up in any output.
+const SSID = "TEST-SSID-NOT-FOR-OUTPUT"
 
 // Cam is a running fake camera.
 type Cam struct {
@@ -44,7 +80,10 @@ type Cam struct {
 	dropNext bool          // drop the next video fragment with index 1
 	silent   bool          // stop sending anything (simulates a hung camera)
 	frameID  uint16
-	camMS    uint32 // camera uptime clock for frame/audio timestamps
+	camMS    uint32          // camera uptime clock for frame/audio timestamps
+	sessions map[uint32]bool // session ids in use (Slots mode)
+	state    State
+	received []Cmd
 
 	wg sync.WaitGroup
 
@@ -76,7 +115,12 @@ func New(cfg Config) (*Cam, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &Cam{cfg: cfg, search: search}
+	c := &Cam{cfg: cfg, search: search, sessions: map[uint32]bool{}}
+	c.state.Brightness, c.state.Contrast = 50, 50
+	if cfg.BatteryPush {
+		c.wg.Add(1)
+		go c.batteryLoop()
+	}
 	if err := c.openSession(); err != nil {
 		search.Close()
 		return nil, err
@@ -139,6 +183,27 @@ func (c *Cam) Snapshot() (logins, heartbeats, acks int, masks []uint32, timeSync
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.Logins, c.Heartbeats, c.AckItems, append([]uint32(nil), c.LiveMasks...), c.TimeSyncs
+}
+
+// State returns a copy of the settings state.
+func (c *Cam) State() State {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.state
+}
+
+// Received returns a copy of all control records received so far.
+func (c *Cam) Received() []Cmd {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]Cmd(nil), c.received...)
+}
+
+// ActiveSessions returns the number of used session slots (Slots mode).
+func (c *Cam) ActiveSessions() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.sessions)
 }
 
 // SeenPasswords returns the password fields received in login requests.
@@ -231,6 +296,14 @@ func (c *Cam) handleLogin(conn *net.UDPConn, src netip.AddrPort, dg []byte) {
 	if result == 0 && !c.passwordOK(pw) {
 		result = 3
 	}
+	sid := uint32(1)
+	if result == 0 && c.cfg.Slots > 0 {
+		if sid = c.freeSlotLocked(); sid == 0 {
+			result = 2 // all slots in use
+		} else {
+			c.sessions[sid] = true
+		}
+	}
 	if result == 0 {
 		c.client = src
 	}
@@ -242,9 +315,19 @@ func (c *Cam) handleLogin(conn *net.UDPConn, src netip.AddrPort, dg []byte) {
 	binary.LittleEndian.PutUint16(resp[6:], 0x54)
 	binary.LittleEndian.PutUint32(resp[0x14:], result)
 	if result == 0 {
-		binary.LittleEndian.PutUint32(resp[0x18:], 1) // session id
+		binary.LittleEndian.PutUint32(resp[0x18:], sid) // session id
 	}
 	_, _ = conn.WriteToUDPAddrPort(resp, src)
+}
+
+// freeSlotLocked returns the lowest free session id or 0 when all are used.
+func (c *Cam) freeSlotLocked() uint32 {
+	for id := uint32(1); id <= uint32(c.cfg.Slots); id++ {
+		if !c.sessions[id] {
+			return id
+		}
+	}
+	return 0
 }
 
 // passwordOK compares the login field with the accepted forms. The hashed form
@@ -305,15 +388,34 @@ func (c *Cam) handleControl(conn *net.UDPConn, src netip.AddrPort, rec []byte) {
 	sub := binary.LittleEndian.Uint32(rec[0x10:])
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if class != 2 {
+		var payload []byte
+		if len(rec) > 0x1c {
+			payload = append(payload, rec[0x1c:]...)
+		}
+		c.received = append(c.received, Cmd{Class: class, Sub: sub, Payload: payload})
+	}
+	if slices.Contains(c.cfg.DropClasses, class) {
+		return
+	}
 	switch {
 	case class == 2 && sub == 0:
 		c.Heartbeats++
+		c.sendControlLocked(conn, src, 2, 2, 0, nil)
+	case class == 3 && sub == 1:
+		c.state.Logouts++
+		delete(c.sessions, binary.LittleEndian.Uint32(rec[8:]))
+	case class == 0x22 && sub == 5:
+		panic("fakecam: the sleep command 0x22/5 must never be sent")
+	case c.handleSettingLocked(conn, src, class, sub):
+	case c.handleReadLocked(conn, src, class, sub):
 	case class == 0x15 && sub == 2:
 		c.TimeSyncs++
 	case class == 0 && sub == 1 && len(rec) >= 0x24:
 		mask := binary.LittleEndian.Uint32(rec[0x20:])
 		c.LiveMasks = append(c.LiveMasks, mask)
 		c.liveMask = mask
+		c.sendControlLocked(conn, src, 1, 0, 8|mask, c.streamParamsLocked(mask))
 		c.stopStreamLocked()
 		if mask != 0 {
 			c.client = src

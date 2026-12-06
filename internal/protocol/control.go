@@ -21,6 +21,8 @@ const (
 	subHeartbeat   = 0
 	classTimeSync  = 0x15
 	subTimeSync    = 2
+	classLogout    = 0x03
+	subLogout      = 1
 )
 
 // BuildControl returns a control record. Layout after the record header:
@@ -43,6 +45,13 @@ func BuildLive(session, mask uint32) []byte {
 	p := binary.LittleEndian.AppendUint32(nil, 0) // channel 0 = main stream
 	p = binary.LittleEndian.AppendUint32(p, mask&3)
 	return BuildControl(session, classLive, subLive, p)
+}
+
+// BuildLogout returns the logout command: class 3, sub 1, no payload. It frees
+// the session slot on the camera at once; without it the slot stays occupied
+// until the camera's own timeout (the camera has only 8 slots).
+func BuildLogout(session uint32) []byte {
+	return BuildControl(session, classLogout, subLogout, nil)
 }
 
 // BuildHeartbeat returns the heartbeat: class 2, sub 0, payload {u32 0, u16

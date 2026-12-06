@@ -20,6 +20,8 @@ import (
 var (
 	// ErrSilence means the camera sent nothing for the silence timeout.
 	ErrSilence = errors.New("camera went silent")
+	// ErrResolve means the configured host name could not be resolved.
+	ErrResolve = errors.New("cannot resolve the camera host name")
 	// ErrLoginTimeout means the camera did not answer the login request.
 	ErrLoginTimeout = errors.New("no answer to the login request")
 )
@@ -48,9 +50,14 @@ type Stats struct {
 
 // Config configures a session.
 type Config struct {
-	IP       netip.Addr // camera address (invalid: search by broadcast)
-	UID      string     // optional UID filter for broadcast searches
-	Password string     // camera password (used when Passwords is empty)
+	IP netip.Addr // camera address (invalid: search by broadcast)
+	// Host is a DNS name of the camera, resolved at the start of every
+	// session (so address changes are followed); it overrides IP.
+	Host string
+	// Resolve looks Host up; the default asks the system resolver for IPv4.
+	Resolve  func(ctx context.Context, host string) (netip.Addr, error)
+	UID      string // optional UID filter for broadcast searches
+	Password string // camera password (used when Passwords is empty)
 	// Passwords, when non-empty, lists the candidates tried in this order during
 	// login instead of Password (see session.login for the exact attempt order).
 	Passwords  []string
@@ -104,6 +111,42 @@ type Result struct {
 	LastAddr netip.AddrPort
 }
 
+// resolveTimeout bounds one host name lookup.
+const resolveTimeout = 5 * time.Second
+
+// resolveHost returns a copy of c whose IP is the current address of Host (c
+// itself when no Host is set). A failed lookup is a retryable ErrResolve.
+func (c Config) resolveHost(ctx context.Context) (Config, error) {
+	if c.Host == "" {
+		return c, nil
+	}
+	resolve := c.Resolve
+	if resolve == nil {
+		resolve = systemResolve
+	}
+	ctx, cancel := context.WithTimeout(ctx, resolveTimeout)
+	defer cancel()
+	addr, err := resolve(ctx, c.Host)
+	if err != nil {
+		return c, fmt.Errorf("%w: %s: %v", ErrResolve, c.Host, err)
+	}
+	c.IP = addr.Unmap()
+	c.Logger.Info("host resolved", "host", c.Host, "ip", c.IP)
+	return c, nil
+}
+
+// systemResolve returns the first IPv4 address of host from the system resolver.
+func systemResolve(ctx context.Context, host string) (netip.Addr, error) {
+	addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip4", host)
+	if err != nil {
+		return netip.Addr{}, err
+	}
+	if len(addrs) == 0 {
+		return netip.Addr{}, errors.New("no IPv4 address")
+	}
+	return addrs[0], nil
+}
+
 // passwordCandidates returns the passwords to try, in order.
 func (c Config) passwordCandidates() []string {
 	if len(c.Passwords) > 0 {
@@ -116,17 +159,41 @@ func (c Config) passwordCandidates() []string {
 const loginAttempts = 3
 
 // Run executes one session. It returns nil when ctx was cancelled, otherwise
-// the reason the session ended (ErrCameraNotFound, ErrAuth, ErrFull,
+// the reason the session ended (ErrResolve, ErrCameraNotFound, ErrAuth, ErrFull,
 // ErrLoginTimeout, ErrSilence, a socket error or a handler error).
 func Run(ctx context.Context, cfg Config, h Handler) (Result, error) {
+	s, res, err := openSession(ctx, cfg, h)
+	if err != nil {
+		return res, ignoreCancel(ctx, err)
+	}
+	defer s.conn.Close()
+
+	start := time.Now()
+	err = s.live(ctx)
+	if s.started {
+		res.LiveFor = time.Since(start)
+	}
+	s.stop() // best effort: switch the stream off and log out whatever the reason was
+	res.LastAddr = s.cam
+	return res, ignoreCancel(ctx, err)
+}
+
+// openSession resolves the host name (if any), searches the camera, opens the
+// session socket and logs in. On success the caller owns s.conn and must close
+// it; on failure everything is already closed.
+func openSession(ctx context.Context, cfg Config, h Handler) (*session, Result, error) {
 	cfg = cfg.withDefaults()
+	var res Result
 	for _, pw := range cfg.passwordCandidates() {
 		if len(pw) > MaxPasswordLen {
-			return Result{}, ErrPasswordTooLong
+			return nil, res, ErrPasswordTooLong
 		}
 	}
 	log := cfg.Logger
-	var res Result
+	cfg, err := cfg.resolveHost(ctx)
+	if err != nil {
+		return nil, res, err
+	}
 
 	log.Info("searching camera", "ip", cfg.IP, "uid", cfg.UID)
 	cam, err := Search(ctx, SearchOptions{
@@ -134,16 +201,15 @@ func Run(ctx context.Context, cfg Config, h Handler) (Result, error) {
 		Timeout: cfg.SearchTimeout, Logger: log,
 	})
 	if err != nil {
-		return res, ignoreCancel(ctx, err)
+		return nil, res, err
 	}
 	res.Camera = cam
 	log.Info("camera found", "uid", cam.UID, "ip", cam.IP, "session_port", cam.Port)
 
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{})
 	if err != nil {
-		return res, fmt.Errorf("session socket: %w", err)
+		return nil, res, fmt.Errorf("session socket: %w", err)
 	}
-	defer conn.Close()
 	_ = conn.SetReadBuffer(1 << 20) // the camera sends ~300 records/s; absorb bursts
 
 	camAddr := netip.AddrPortFrom(cam.IP, cam.Port)
@@ -153,7 +219,8 @@ func Run(ctx context.Context, cfg Config, h Handler) (Result, error) {
 	s := &session{cfg: cfg, conn: conn, cam: camAddr, h: h, log: log, info: cam}
 	sid, usedPw, err := s.login(ctx)
 	if err != nil {
-		return res, ignoreCancel(ctx, err)
+		conn.Close()
+		return nil, res, err
 	}
 	res.Session, res.Password = sid, usedPw
 	s.id = sid
@@ -161,15 +228,7 @@ func Run(ctx context.Context, cfg Config, h Handler) (Result, error) {
 	if cfg.OnLogin != nil {
 		cfg.OnLogin(usedPw)
 	}
-
-	start := time.Now()
-	err = s.live(ctx)
-	if s.started {
-		res.LiveFor = time.Since(start)
-	}
-	s.stop() // best effort: switch the stream off whatever the reason was
-	res.LastAddr = s.cam
-	return res, ignoreCancel(ctx, err)
+	return s, res, nil
 }
 
 // ignoreCancel turns errors caused by the cancelled context into nil.
@@ -298,12 +357,18 @@ func (s *session) wantedMask() uint32 {
 	return LiveVideo
 }
 
-// stop switches the stream off on the camera (mask 0), best effort and twice
-// because UDP gives no delivery guarantee.
+// stop switches the stream off on the camera (mask 0) and then logs out, which
+// frees the session slot. Best effort and every record twice because UDP gives
+// no delivery guarantee. Nothing is sent when the login never succeeded.
 func (s *session) stop() {
-	for i := 0; i < 2; i++ {
-		_ = s.conn.SetWriteDeadline(time.Now().Add(200 * time.Millisecond))
-		_ = s.send(BuildLive(s.id, 0))
+	if s.id == 0 {
+		return
+	}
+	for _, rec := range [][]byte{BuildLive(s.id, 0), BuildLogout(s.id)} {
+		for i := 0; i < 2; i++ {
+			_ = s.conn.SetWriteDeadline(time.Now().Add(200 * time.Millisecond))
+			_ = s.send(rec)
+		}
 	}
 }
 
