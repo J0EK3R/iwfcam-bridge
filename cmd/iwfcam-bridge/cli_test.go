@@ -317,3 +317,15 @@ func TestDiscoveryNeverShowsSecretOrServers(t *testing.T) {
 		}
 	}
 }
+
+func TestNonPositiveTimeoutIsRejected(t *testing.T) {
+	cam := newFake(t, fakecam.Config{})
+	for _, a := range [][]string{{"search", "--timeout", "0"}, {"info", "--ip", "127.0.0.1", "--timeout", "-1s"}, {"set", "--ip", "127.0.0.1", "--led", "on", "--timeout", "0s"}} {
+		if code, _, _ := cli(t, cam, a...); code != exitConfig {
+			t.Errorf("%v: exit %d", a, code)
+		}
+	}
+	if logins, _, _, _, _ := cam.Snapshot(); logins != 0 {
+		t.Errorf("%d logins", logins)
+	}
+}

@@ -34,6 +34,10 @@ func cmdSearch(ctx context.Context, args []string, lookup func(string) (string, 
 	if sc == nil {
 		return code
 	}
+	if timeout <= 0 {
+		fmt.Fprintln(stderr, "iwfcam-bridge: --timeout must be greater than zero")
+		return exitConfig
+	}
 	cfg := sc.common.protocolConfig()
 	cfg, err := cfg.ResolveHost(ctx, sc.log)
 	if err != nil {

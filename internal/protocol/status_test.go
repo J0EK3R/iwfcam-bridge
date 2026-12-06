@@ -141,3 +141,15 @@ func TestParseBattery(t *testing.T) {
 		t.Errorf("short battery: %v", err)
 	}
 }
+
+// TestDeviceInfoTextIsSanitised: control and non-ASCII bytes in camera text become '?'.
+func TestDeviceInfoTextIsSanitised(t *testing.T) {
+	b := make([]byte, 0xf0)
+	b[0] = 5
+	copy(b[0x2c:], "1.5\x1b[31m\xff")
+	copy(b[0xbc:], "UID\n\x07X")
+	got, err := protocol.ParseDeviceInfo(b)
+	if err != nil || got.Firmware != "1.5?[31m?" || got.UID != "UID??X" {
+		t.Errorf("got %q %q %v", got.Firmware, got.UID, err)
+	}
+}

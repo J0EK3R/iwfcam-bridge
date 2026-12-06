@@ -208,6 +208,10 @@ func cmdSet(ctx context.Context, args []string, lookup func(string) (string, boo
 	if sc == nil {
 		return code
 	}
+	if timeout <= 0 {
+		fmt.Fprintln(stderr, "iwfcam-bridge: --timeout must be greater than zero")
+		return exitConfig
+	}
 	if reqs, reqErr = buildRequests(night, led, brightness, contrast, flip, mirror); reqErr != nil {
 		fmt.Fprintln(stderr, "iwfcam-bridge set:", reqErr)
 		return exitConfig

@@ -72,12 +72,21 @@ func ParseSearchReply(dg []byte) (Camera, error) {
 	return c, nil
 }
 
-// cString returns b up to the first NUL byte as a string.
+// cString returns b up to the first NUL byte as a string. Control characters
+// and non-ASCII bytes are replaced by '?', so camera-supplied text can be
+// printed without side effects (terminal escape sequences, broken JSON).
 func cString(b []byte) string {
 	if i := strings.IndexByte(string(b), 0); i >= 0 {
 		b = b[:i]
 	}
-	return string(b)
+	out := make([]byte, len(b))
+	for i, c := range b {
+		if c < 0x20 || c > 0x7e {
+			c = '?'
+		}
+		out[i] = c
+	}
+	return string(out)
 }
 
 // SearchOptions controls Search.

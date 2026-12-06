@@ -450,8 +450,9 @@ func (s *session) live(ctx context.Context) error {
 	return nil
 }
 
-// nakInterval is how often missing fragments are requested (the app sends its
-// ACK/NAK lists every 40 ms; recovery must beat the next frame, so we check twice as often).
+// nakInterval is how often missing fragments are requested. A retransmission
+// is only useful if it arrives before the next frame completes (about 50 ms
+// apart), so gaps are checked every 20 ms.
 const nakInterval = 20 * time.Millisecond
 
 // sendNaks requests the fragments the reassembler is still missing.

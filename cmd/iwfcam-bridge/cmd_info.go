@@ -67,6 +67,10 @@ func cmdInfo(ctx context.Context, args []string, lookup func(string) (string, bo
 	if sc == nil {
 		return code
 	}
+	if timeout <= 0 {
+		fmt.Fprintln(stderr, "iwfcam-bridge: --timeout must be greater than zero")
+		return exitConfig
+	}
 	conn, code := sc.openConn(ctx, stderr)
 	if conn == nil {
 		return code

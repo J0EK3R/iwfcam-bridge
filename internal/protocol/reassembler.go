@@ -54,8 +54,8 @@ type nakState struct {
 // NAK policy: a gap is requested when the frame saw no new fragment for
 // nakDelay (fragments may be reordered), each fragment at most nakMaxTries
 // times, nakRetry apart, only while the frame is younger than nakWindow, and
-// at most nakMaxItems fragments per call (rate limit; the session calls about
-// every 40 ms like the app does).
+// at most nakMaxItems fragments per call (rate limit; the session calls it
+// every 20 ms).
 const (
 	nakDelay    = 10 * time.Millisecond
 	nakRetry    = 40 * time.Millisecond
