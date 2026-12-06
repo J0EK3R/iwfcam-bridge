@@ -289,7 +289,9 @@ func (c *Conn) Write(ctx context.Context, cmd Cmd, wait time.Duration) (WriteRes
 		return WriteResult{}, err
 	}
 	res := WriteResult{Mark: c.Mark()}
-	match := func(r ControlRecord) bool { return r.Type == RecordControlResponse && r.Class == cmd.Class && r.Sub == 0 }
+	match := func(r ControlRecord) bool {
+		return r.Type == RecordControlResponse && r.Class == cmd.Class && r.Sub == 0
+	}
 	for {
 		if err := c.s.send(req); err != nil {
 			return res, err
