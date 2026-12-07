@@ -10,6 +10,7 @@ The camera can stay blocked from the internet.
 - `--ip` accepts an address or a host name.
 - Command line tools `search`, `info` and `set`: find cameras, read the status, change night vision, status LED, brightness, contrast, flip and mirror (see [docs/cli.md](docs/cli.md)).
 - `ota`: trigger a firmware OTA. **Prototype, verified against a simulator only - read [docs/ota.md](docs/ota.md) before using it against real hardware.**
+- `fw`: show the installed vs the latest official firmware and install or restore stock firmware. **Simulator-verified only, see [docs/firmware-update.md](docs/firmware-update.md).**
 - Finds the camera again after it restarts (its UDP port changes), reconnects automatically.
 - Single static binary for linux/amd64, linux/arm64, linux/arm (armv7), windows/amd64 and android/arm64, no ffmpeg needed.
 - H.264 cameras are not supported yet.

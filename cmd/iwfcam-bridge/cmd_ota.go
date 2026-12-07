@@ -61,15 +61,24 @@ func cmdOTA(ctx context.Context, args []string, lookup func(string) (string, boo
 	}
 	defer conn.Close()
 
+	return flashImage(ctx, conn, "ota", file, bind, serveFor, timeout, asJSON, stdout, stderr)
+}
+
+// flashImage is the one flash path shared by "ota" and the "fw" subcommands:
+// serve the local image at path over HTTP, send the OTA trigger with its URL
+// and keep serving for serveFor so the camera can download it. name prefixes
+// the error messages. Exit codes as documented at cmdOTA.
+func flashImage(ctx context.Context, conn *protocol.Conn, name, path, bind string, serveFor, timeout time.Duration, asJSON bool, stdout, stderr io.Writer) int {
+	prefix := "iwfcam-bridge " + name + ":"
 	bindIP, bindPort, err := resolveOTABind(bind, conn.Addr())
 	if err != nil {
-		fmt.Fprintln(stderr, "iwfcam-bridge ota:", err)
+		fmt.Fprintln(stderr, prefix, err)
 		return exitRuntime
 	}
 
-	srv, err := ota.New(file, bindIP, bindPort)
+	srv, err := ota.New(path, bindIP, bindPort)
 	if err != nil {
-		fmt.Fprintln(stderr, "iwfcam-bridge ota:", err)
+		fmt.Fprintln(stderr, prefix, err)
 		return exitConfig
 	}
 	defer srv.Close()
@@ -78,7 +87,7 @@ func cmdOTA(ctx context.Context, args []string, lookup func(string) (string, boo
 
 	cmd, err := protocol.OTATrigger(srv.URL())
 	if err != nil {
-		fmt.Fprintln(stderr, "iwfcam-bridge ota:", err)
+		fmt.Fprintln(stderr, prefix, err)
 		return exitConfig
 	}
 	res, werr := conn.Write(ctx, cmd, timeout)
@@ -90,7 +99,7 @@ func cmdOTA(ctx context.Context, args []string, lookup func(string) (string, boo
 		fmt.Fprintf(stdout, "trigger acked: %v\n", report.Acked)
 	}
 	if werr != nil {
-		fmt.Fprintln(stderr, "iwfcam-bridge ota:", werr)
+		fmt.Fprintln(stderr, prefix, werr)
 		return exitRuntime
 	}
 
@@ -100,7 +109,7 @@ func cmdOTA(ctx context.Context, args []string, lookup func(string) (string, boo
 	select {
 	case err := <-serveErr:
 		if err != nil {
-			fmt.Fprintln(stderr, "iwfcam-bridge ota: http server:", err)
+			fmt.Fprintln(stderr, prefix, "http server:", err)
 			return exitRuntime
 		}
 	default:

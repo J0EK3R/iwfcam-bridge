@@ -12,27 +12,26 @@ package fakecam
 
 import (
 	"bytes"
-	"encoding/binary"
 	"fmt"
-	"hash/crc32"
 	"io"
 	"net"
 	"net/http"
 	"net/netip"
 	"time"
+
+	"iwfcam-bridge/internal/rbl"
 )
 
 // otaURLFieldLen mirrors protocol.otaURLFieldLen without importing the
 // protocol package: fakecam is an independent description of the camera.
 const otaURLFieldLen = 0x98
 
-// rblHeaderLen is the size of the RBL OTA header (0x60).
-const rblHeaderLen = 96
-
-// maxPartitionSize stands in for the real OTA/app partition size: a
-// simulation value only (the real BK7256 partition layout was not probed in
-// task 080), used to exercise the "UPD Too Big" reject path.
-const maxPartitionSize = 2 * 1024 * 1024
+// rblHeaderLen and maxPartitionSize are the shared verifier's constants
+// (internal/rbl), used by the fixture builder and the reject-path tests.
+const (
+	rblHeaderLen     = rbl.HeaderLen
+	maxPartitionSize = rbl.MaxPartitionSize
+)
 
 // otaHTTPTimeout bounds how long the simulated camera waits for the download.
 const otaHTTPTimeout = 10 * time.Second
@@ -115,42 +114,7 @@ func (c *Cam) runOTA(url string) {
 	res.Accepted = true
 }
 
-// verifyRBL ports the device-side apply-time checks (see the package doc
-// comment): "RBL" magic normalisation, header-CRC32, full-length,
-// size-fits-partition and body-CRC32, in the order the firmware is
-// reconstructed to run them. The firmware's pack-type check is NOT ported
-// (its layout is unknown); the only extra guard is that an image shorter than
-// the header cannot be parsed at all. It never decrypts or decompresses the body: those steps run on
-// the device's own next boot and are out of scope for the download-time
-// accept/reject decision this file simulates.
-func verifyRBL(img []byte) error {
-	if len(img) < rblHeaderLen {
-		return fmt.Errorf("pack of %d bytes is shorter than the %d byte header", len(img), rblHeaderLen)
-	}
-	header := append([]byte(nil), img[:rblHeaderLen]...)
-	// The device normalises the magic to "RBL\0" before checking the header
-	// CRC, whatever the incoming magic word was (it never rejects on magic).
-	copy(header[0:4], []byte("RBL\x00"))
-
-	wantHdrCRC := binary.LittleEndian.Uint32(header[92:96])
-	gotHdrCRC := crc32.ChecksumIEEE(header[:92])
-	if gotHdrCRC != wantHdrCRC {
-		return fmt.Errorf("header CRC32 mismatch: got 0x%08x want 0x%08x", gotHdrCRC, wantHdrCRC)
-	}
-
-	bodyCRCField := binary.LittleEndian.Uint32(header[76:80])
-	pkgSize := binary.LittleEndian.Uint32(header[88:92])
-	body := img[rblHeaderLen:]
-
-	if int(pkgSize) != len(body) {
-		return fmt.Errorf("Firmware download Len Error ! %d / %d!", len(body), pkgSize)
-	}
-	if pkgSize > maxPartitionSize {
-		return fmt.Errorf("UPD Too Big %d", pkgSize)
-	}
-	gotBodyCRC := crc32.ChecksumIEEE(body)
-	if gotBodyCRC != bodyCRCField {
-		return fmt.Errorf("body CRC32 mismatch: got 0x%08x want 0x%08x", gotBodyCRC, bodyCRCField)
-	}
-	return nil
-}
+// verifyRBL runs the device-side apply-time checks on a downloaded package.
+// The implementation lives in internal/rbl so the bridge verifies images with
+// exactly the same code before it offers them for flashing.
+func verifyRBL(img []byte) error { return rbl.Verify(img) }

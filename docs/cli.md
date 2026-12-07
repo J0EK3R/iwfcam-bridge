@@ -1,6 +1,6 @@
 # Command line
 
-`iwfcam-bridge` has four modes in one binary:
+`iwfcam-bridge` has five modes in one binary:
 
 | Mode | Call | Purpose |
 | --- | --- | --- |
@@ -9,6 +9,7 @@
 | `info` | `iwfcam-bridge info --ip <camera>` | Read-only status report. |
 | `set` | `iwfcam-bridge set --ip <camera> ...` | Change night vision, status LED, brightness, contrast, flip, mirror. |
 | `ota` | `iwfcam-bridge ota --ip <camera> --file <path>` | Trigger a firmware OTA. **Simulation only, see [ota.md](ota.md) - verified against the fakecam simulator, unvalidated on real hardware.** |
+| `fw` | `iwfcam-bridge fw check\|fetch\|update\|restore --ip <camera>` | Installed vs latest official firmware; install or restore stock firmware. **Simulation only, see [firmware-update.md](firmware-update.md).** |
 
 A first argument that is not a flag and not one of these words is an error (exit code 2). Results go to stdout,
 logs to stderr. The stream options are described in [go2rtc.md](go2rtc.md).
@@ -170,3 +171,19 @@ iwfcam-bridge info --ip camera.example.lan
 iwfcam-bridge set --ip 192.0.2.10 --led off --brightness 60
 IWFCAM_IP=camera.example.lan iwfcam-bridge set --night-vision on --json
 ```
+
+## fw
+
+See [firmware-update.md](firmware-update.md) (read the warning there and in [ota.md](ota.md) first).
+
+```
+iwfcam-bridge fw check   --ip HOST [--json]
+iwfcam-bridge fw fetch   --ip HOST [--cache-dir DIR]
+iwfcam-bridge fw update  --ip HOST (--official | --file PATH) [--yes] [--bind HOST:PORT] [--serve-for 60s]
+iwfcam-bridge fw restore --ip HOST [--yes] [--bind HOST:PORT] [--serve-for 60s]
+```
+
+Common `fw` options: `--cache-dir` (default `<user cache dir>/iwfcam-bridge/firmware`), `--vendor-url` (update
+service base URL, for mirrors and tests), `--query-version a.b.c` (ask the service as if that version were
+installed), `--timeout`, `--json`. Exit codes: 0 success or nothing to do, 1 runtime error or flash refused at the
+prompt, 2 usage or login error or an image that failed verification (nothing sent).

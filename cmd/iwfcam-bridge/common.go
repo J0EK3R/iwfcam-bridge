@@ -16,7 +16,7 @@ import (
 	"iwfcam-bridge/internal/protocol"
 )
 
-// runSubcommand dispatches "search", "info", "set", "ota" and the explicit
+// runSubcommand dispatches "search", "info", "set", "ota", "fw" and the explicit
 // "stream" alias; any other word is a usage error.
 func runSubcommand(ctx context.Context, name string, args []string, lookup func(string) (string, bool), stdout, stderr io.Writer) int {
 	switch name {
@@ -28,10 +28,12 @@ func runSubcommand(ctx context.Context, name string, args []string, lookup func(
 		return cmdSet(ctx, args, lookup, stdout, stderr)
 	case "ota":
 		return cmdOTA(ctx, args, lookup, stdout, stderr)
+	case "fw":
+		return cmdFW(ctx, args, lookup, stdout, stderr)
 	case "stream":
 		return run(ctx, args, lookup, stdout, stderr)
 	}
-	fmt.Fprintf(stderr, "iwfcam-bridge: unknown command %q (commands: search, info, set, ota; or flags for the stream mode)\n", name)
+	fmt.Fprintf(stderr, "iwfcam-bridge: unknown command %q (commands: search, info, set, ota, fw; or flags for the stream mode)\n", name)
 	return exitConfig
 }
 
