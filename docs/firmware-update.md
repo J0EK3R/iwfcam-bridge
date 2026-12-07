@@ -20,7 +20,7 @@ HTTP, send the OTA trigger from [ota.md](ota.md)) and three ways to obtain the f
 | Saved stock image | `fw restore` | the restore image in the cache directory |
 
 Every image is verified with the camera's own download-time checks (RBL magic normalisation, header CRC32, length,
-size, body CRC32 - the same code the simulator uses, `internal/rbl`) **before** it is offered; an image that fails
+body CRC32 - the same code the simulator uses, `internal/rbl`; the partition-size check is NOT applied, since the real partition size is unknown and the camera checks it itself) **before** it is offered; an image that fails
 is refused and nothing is sent.
 
 ## Commands

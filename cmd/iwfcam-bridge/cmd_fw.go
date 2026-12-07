@@ -283,7 +283,10 @@ func fwUpdate(ctx context.Context, action string, args []string, lookup func(str
 		return exitOK
 	}
 
-	if !yes && !confirmFlash(stdout, img) {
+	// The warning is printed on EVERY flash, with --yes too; only the question
+	// is skipped by --yes.
+	printFlashWarning(stdout, img)
+	if !yes && !askConfirm(stdout) {
 		fmt.Fprintln(stderr, "iwfcam-bridge "+name+": aborted, nothing sent")
 		return exitRuntime
 	}
@@ -326,11 +329,16 @@ func fetchOfficial(ctx context.Context, conn *protocol.Conn, sc *subcommand, o *
 	return img, false, exitOK
 }
 
-// confirmFlash prints the real-hardware warning and asks the user to type
-// "yes". Anything else, including end of input, is a refusal.
-func confirmFlash(stdout io.Writer, img fwsource.Image) bool {
+// printFlashWarning announces what is about to be flashed and the real-hardware
+// warning. It is shown unconditionally before every flash.
+func printFlashWarning(stdout io.Writer, img fwsource.Image) {
 	fmt.Fprintf(stdout, "About to flash %s image %s (%d bytes).\n", img.Source, img.Path, img.Size)
 	fmt.Fprintln(stdout, "WARNING: flashing is unvalidated on real hardware; a bad image can brick the camera (UART recovery only). See docs/ota.md.")
+}
+
+// askConfirm asks the user to type "yes". Anything else, including end of
+// input, is a refusal.
+func askConfirm(stdout io.Writer) bool {
 	fmt.Fprint(stdout, "Type \"yes\" to continue: ")
 	line, _ := bufio.NewReader(confirmInput).ReadString('\n')
 	fmt.Fprintln(stdout)

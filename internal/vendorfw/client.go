@@ -41,9 +41,12 @@ const userAgent = "iWFCam App"
 // maxResponseBytes bounds the query answer (a small JSON document).
 const maxResponseBytes = 1 << 20
 
-// maxImageBytes bounds a download: an image larger than the OTA partition
-// stand-in can never be accepted, so reading more only wastes memory.
-const maxImageBytes = rbl.MaxPartitionSize + rbl.HeaderLen
+// maxImageBytes is a generous memory-safety cap for a download (64 MiB), NOT a
+// partition-size check: the real partition size is unknown, so no simulation
+// stand-in limit gates real images here (rbl.Verify is called with 0) and the
+// camera does its own size check at flash time. The cap only stops a broken
+// or hostile server from making the bridge read an unbounded body.
+const maxImageBytes = 64 * 1024 * 1024
 
 // Offer is the latest official upgrade the server offers for a CurrVer.
 type Offer struct {
@@ -173,12 +176,12 @@ func (c *Client) Download(ctx context.Context, p Params, offer Offer, dir string
 		return "", fmt.Errorf("firmware download: %w", err)
 	}
 	if len(img) > maxImageBytes {
-		return "", errors.New("firmware download: image larger than any accepted package")
+		return "", errors.New("firmware download: image larger than the safety cap")
 	}
-	if err := rbl.Verify(img); err != nil {
+	if err := rbl.Verify(img, 0); err != nil {
 		return "", fmt.Errorf("downloaded image rejected: %w", err)
 	}
-	return writeImage(dir, safeName(offer.FileName), img)
+	return WriteFileAtomic(dir, safeName(offer.FileName), img)
 }
 
 // safeName reduces a server-supplied file name to a plain, harmless base name
@@ -192,9 +195,9 @@ func safeName(name string) string {
 	return name
 }
 
-// writeImage stores img as dir/name via a temporary file and an atomic
-// rename, so a half-written image never appears under its final name.
-func writeImage(dir, name string, img []byte) (string, error) {
+// WriteFileAtomic stores img as dir/name (mode 0600) via a temporary file and
+// an atomic rename, so a half-written image never appears under its final name.
+func WriteFileAtomic(dir, name string, img []byte) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}

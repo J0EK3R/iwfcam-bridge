@@ -26,11 +26,13 @@ import (
 // protocol package: fakecam is an independent description of the camera.
 const otaURLFieldLen = 0x98
 
-// rblHeaderLen and maxPartitionSize are the shared verifier's constants
-// (internal/rbl), used by the fixture builder and the reject-path tests.
+// rblHeaderLen is the RBL header size (internal/rbl). maxPartitionSize stands
+// in for the real OTA/app partition size: a SIMULATION value only (the real
+// partition layout was not probed in task 080), used to exercise the "UPD Too
+// Big" reject path. Only fakecam applies it; the bridge does not.
 const (
 	rblHeaderLen     = rbl.HeaderLen
-	maxPartitionSize = rbl.MaxPartitionSize
+	maxPartitionSize = 2 * 1024 * 1024 // simulation stand-in, see below
 )
 
 // otaHTTPTimeout bounds how long the simulated camera waits for the download.
@@ -117,4 +119,4 @@ func (c *Cam) runOTA(url string) {
 // verifyRBL runs the device-side apply-time checks on a downloaded package.
 // The implementation lives in internal/rbl so the bridge verifies images with
 // exactly the same code before it offers them for flashing.
-func verifyRBL(img []byte) error { return rbl.Verify(img) }
+func verifyRBL(img []byte) error { return rbl.Verify(img, maxPartitionSize) }

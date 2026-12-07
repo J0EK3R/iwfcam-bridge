@@ -20,16 +20,18 @@ import (
 // HeaderLen is the size of the RBL OTA header (0x60 bytes).
 const HeaderLen = 96
 
-// MaxPartitionSize stands in for the real OTA/app partition size: a
-// simulation value only (the real partition layout was not probed in task 080),
-// used to reject absurdly large packages.
-const MaxPartitionSize = 2 * 1024 * 1024
-
 // Verify runs the apply-time checks in the order the firmware is reconstructed
 // to run them and returns the first failure (nil = the package would be
 // accepted). The only extra guard is that an image shorter than the header
 // cannot be parsed at all.
-func Verify(img []byte) error {
+//
+// maxPkg is the size-fits-partition limit for the package body in bytes; 0
+// disables that check. The real partition size was never probed (task 080), so
+// only the simulator passes a stand-in value. The bridge passes 0 when it
+// verifies real images (vendor download, own file, restore image): the camera
+// does its own size check at flash time, and a made-up limit here could
+// wrongly reject a genuine image.
+func Verify(img []byte, maxPkg uint32) error {
 	if len(img) < HeaderLen {
 		return fmt.Errorf("pack of %d bytes is shorter than the %d byte header", len(img), HeaderLen)
 	}
@@ -51,7 +53,7 @@ func Verify(img []byte) error {
 	if int(pkgSize) != len(body) {
 		return fmt.Errorf("Firmware download Len Error ! %d / %d!", len(body), pkgSize)
 	}
-	if pkgSize > MaxPartitionSize {
+	if maxPkg != 0 && pkgSize > maxPkg {
 		return fmt.Errorf("UPD Too Big %d", pkgSize)
 	}
 	if gotBodyCRC := crc32.ChecksumIEEE(body); gotBodyCRC != bodyCRCField {

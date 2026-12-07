@@ -62,7 +62,7 @@ func load(path, source string) (Image, error) {
 	if err != nil {
 		return Image{}, fmt.Errorf("firmware image: %w", err)
 	}
-	if err := rbl.Verify(img); err != nil {
+	if err := rbl.Verify(img, 0); err != nil {
 		return Image{}, fmt.Errorf("firmware image %s rejected: %w", path, err)
 	}
 	return Image{Path: path, Source: source, Size: int64(len(img))}, nil
@@ -97,7 +97,9 @@ func (s Store) FromOfficial(ctx context.Context, c *vendorfw.Client, p vendorfw.
 	if err != nil {
 		return Image{}, err
 	}
-	if err := os.WriteFile(s.RestorePath(), data, 0o600); err != nil {
+	// Atomic (temp file + rename): a crash must never leave a half-written
+	// restore image behind.
+	if _, err := vendorfw.WriteFileAtomic(s.Dir, restoreName, data); err != nil {
 		return Image{}, fmt.Errorf("saving the restore image: %w", err)
 	}
 	return img, nil

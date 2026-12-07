@@ -114,6 +114,10 @@ func TestFWUpdateOfficialLoop(t *testing.T) {
 	if code != exitOK || !strings.Contains(out, "trigger acked: true") {
 		t.Fatalf("code %d out %q err %q", code, out, errs)
 	}
+	// --yes skips the question but never the real-hardware warning.
+	if !strings.Contains(out, "WARNING") || strings.Contains(out, "Type \"yes\"") {
+		t.Errorf("--yes output %q", out)
+	}
 	if r := waitOTA(t, cam); !r.Accepted {
 		t.Fatalf("fake camera rejected the official image: %+v", r)
 	}

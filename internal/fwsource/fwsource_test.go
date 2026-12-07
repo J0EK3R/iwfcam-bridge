@@ -63,8 +63,33 @@ func TestOfficialThenRestore(t *testing.T) {
 	if err != nil || img.Source != "official" {
 		t.Fatalf("%+v %v", img, err)
 	}
+	// The restore image is written atomically: no temporary file is left over.
+	if entries, _ := os.ReadDir(s.Dir); len(entries) != 2 { // stock/ and restore-stock.bin
+		t.Errorf("unexpected cache entries: %v", entries)
+	}
 	rest, err := s.FromRestore()
 	if err != nil || rest.Source != "restore" || rest.Size != img.Size {
 		t.Fatalf("restore %+v %v", rest, err)
+	}
+}
+
+// TestOfficialRejectedLeavesNoFile checks a corrupt official download is
+// refused and leaves no image and no restore image in the cache.
+func TestOfficialRejectedLeavesNoFile(t *testing.T) {
+	bad := fakecam.BuildTestRBL([]byte("stock image"))
+	bad[len(bad)-1] ^= 0xff
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(bad) }))
+	defer srv.Close()
+	c, _ := vendorfw.New(srv.URL, nil)
+	s := Store{Dir: t.TempDir()}
+	offer := vendorfw.Offer{ID: 1, FileName: "stock.bin"}
+	if _, err := s.FromOfficial(context.Background(), c, vendorfw.Params{}, offer); err == nil {
+		t.Fatal("corrupt image accepted")
+	}
+	if _, err := s.FromRestore(); !errors.Is(err, ErrNoRestoreImage) {
+		t.Errorf("restore image exists: %v", err)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(s.Dir, "stock")); len(entries) != 0 {
+		t.Errorf("files left in the cache: %v", entries)
 	}
 }

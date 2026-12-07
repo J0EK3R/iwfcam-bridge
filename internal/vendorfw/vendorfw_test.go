@@ -58,6 +58,7 @@ type mock struct {
 	mu       sync.Mutex
 	hosts    []string
 	agents   []string
+	langs    []string
 	queries  []string
 	offer    bool   // answer 200 (true) or 204
 	image    []byte // body of the download
@@ -69,6 +70,7 @@ func (m *mock) handler(w http.ResponseWriter, r *http.Request) {
 	m.mu.Lock()
 	m.hosts = append(m.hosts, r.Host)
 	m.agents = append(m.agents, r.UserAgent())
+	m.langs = append(m.langs, r.Header.Get("Accept-Language"))
 	m.queries = append(m.queries, r.URL.Path+"?"+r.URL.RawQuery)
 	m.mu.Unlock()
 	switch r.URL.Path {
@@ -126,6 +128,9 @@ func TestQueryOffer(t *testing.T) {
 	if m.agents[0] != "iWFCam App" {
 		t.Errorf("User-Agent %q", m.agents[0])
 	}
+	if m.langs[0] != "en" {
+		t.Errorf("Accept-Language %q", m.langs[0])
+	}
 }
 
 // TestQueryNoUpdate checks the 204 answer maps to (nil, nil).
@@ -179,5 +184,44 @@ func TestDownloadRejects(t *testing.T) {
 		if entries, _ := os.ReadDir(dir); len(entries) != 0 {
 			t.Errorf("%s: %d files left behind", name, len(entries))
 		}
+	}
+}
+
+// TestQueryB9AndCommonPaths checks the request of the B9 family and of a model
+// string without a tag (UPKType 101 / ipc_bk30w_b9 and 100 / ipc_bk30w_comm).
+func TestQueryB9AndCommonPaths(t *testing.T) {
+	m := &mock{}
+	c := newMock(t, m)
+	for model, want := range map[string]string{
+		"1.5.12 A B9X": "/upk/queryUpgrade?CurrVer=17107968&UPKType=101&UPKTypeString=ipc_bk30w_b9&lng=en",
+		"1.5.12":       "/upk/queryUpgrade?CurrVer=17107968&UPKType=100&UPKTypeString=ipc_bk30w_comm&lng=en",
+	} {
+		p, err := ParseModel(model)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.QueryLatest(context.Background(), p); err != nil {
+			t.Fatal(err)
+		}
+		if got := m.queries[len(m.queries)-1]; got != want {
+			t.Errorf("%s: request %q, want %q", model, got, want)
+		}
+	}
+}
+
+// TestDownloadLargerThanSimulationLimit checks a genuine-sized image above the
+// simulator's 2 MiB stand-in partition limit is not rejected by the client.
+func TestDownloadLargerThanSimulationLimit(t *testing.T) {
+	raw := make([]byte, 3<<20) // incompressible-ish: a simple LCG stream
+	x := uint32(1)
+	for i := range raw {
+		x = x*1664525 + 1013904223
+		raw[i] = byte(x >> 24)
+	}
+	m := &mock{offer: true, image: fakecam.BuildTestRBL(raw)}
+	c := newMock(t, m)
+	o, _ := c.QueryLatest(context.Background(), sampleParams)
+	if _, err := c.Download(context.Background(), sampleParams, *o, t.TempDir()); err != nil {
+		t.Errorf("large image rejected: %v", err)
 	}
 }
