@@ -9,3 +9,6 @@ dist/
 *.h264
 *.adpcm
 *.mjpeg
+
+# Local agent memory / tooling notes - not for upstream
+.claude/
