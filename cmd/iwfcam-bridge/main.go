@@ -2,7 +2,7 @@
 // vendor servers) and publishes its video and audio to go2rtc: go2rtc starts
 // the program with an exec: source and passes its RTSP URL as {output}.
 //
-// Subcommands: search, info and set (see docs/cli.md); without a subcommand the
+// Subcommands: search, info, set and ota (see docs/cli.md); without a subcommand the
 // program streams as before.
 //
 // Exit codes: 0 clean stop / success, 1 runtime error, 2 configuration or login

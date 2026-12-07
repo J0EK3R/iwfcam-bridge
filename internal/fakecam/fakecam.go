@@ -77,22 +77,23 @@ type Cam struct {
 	search *net.UDPConn // answers searches (stands in for UDP 10104)
 	info   *net.UDPConn // device info service (stands in for UDP 17900)
 
-	mu       sync.Mutex
-	session  *net.UDPConn // session service socket; replaced on Reboot
-	closed   bool
-	client   netip.AddrPort // peer of the current session
-	liveMask uint32
-	streamer chan struct{} // closed to stop the current streaming goroutine
-	dropNext bool          // drop the next video fragment with index 1
-	silent   bool          // stop sending anything (simulates a hung camera)
-	frameID  uint16
-	camMS    uint32          // camera uptime clock for frame/audio timestamps
-	sessions map[uint32]bool // session ids in use (Slots mode)
-	state    State
-	received []Cmd
-	sent     map[uint16][][]byte // fragment records of recent frames (retransmit store)
-	lossN    int                 // fragment counter for LossEvery
-	nakItems int                 // NAK items received
+	mu        sync.Mutex
+	session   *net.UDPConn // session service socket; replaced on Reboot
+	closed    bool
+	client    netip.AddrPort // peer of the current session
+	liveMask  uint32
+	streamer  chan struct{} // closed to stop the current streaming goroutine
+	dropNext  bool          // drop the next video fragment with index 1
+	silent    bool          // stop sending anything (simulates a hung camera)
+	frameID   uint16
+	camMS     uint32          // camera uptime clock for frame/audio timestamps
+	sessions  map[uint32]bool // session ids in use (Slots mode)
+	state     State
+	received  []Cmd
+	sent      map[uint16][][]byte // fragment records of recent frames (retransmit store)
+	lossN     int                 // fragment counter for LossEvery
+	nakItems  int                 // NAK items received
+	otaResult OTAResult           // outcome of the most recent simulated OTA attempt (ota.go)
 
 	wg sync.WaitGroup
 
@@ -461,6 +462,8 @@ func (c *Cam) handleControl(conn *net.UDPConn, src netip.AddrPort, rec []byte) {
 		delete(c.sessions, binary.LittleEndian.Uint32(rec[8:]))
 	case class == 0x22 && sub == 5:
 		panic("fakecam: the sleep command 0x22/5 must never be sent")
+	case class == 0x1a && sub == 3 && len(rec) >= 0x1c:
+		c.handleOTATriggerLocked(conn, src, rec[0x1c:])
 	case c.handleSettingLocked(conn, src, class, sub):
 	case c.handleReadLocked(conn, src, class, sub):
 	case class == 0x15 && sub == 2:

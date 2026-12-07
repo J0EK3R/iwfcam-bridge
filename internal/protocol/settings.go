@@ -1,8 +1,11 @@
 // This file holds the two allow-lists of the control protocol: the read
 // requests and the settings writes the bridge may send. Everything else is
 // refused before any datagram is built, so a command that is not listed here
-// (sleep, Wi-Fi, password, firmware ...) cannot reach the camera. The sleep
-// command (class 0x22, sub 5) is additionally blocked by IsBlocked.
+// (sleep, Wi-Fi, password ...) cannot reach the camera. The sleep command
+// (class 0x22, sub 5) is additionally blocked by IsBlocked. The one deliberate
+// exception is the OTA trigger (class 0x1a, sub 3, see ota.go): it is
+// allow-listed on purpose for the "ota" subcommand, which in this step is only
+// ever exercised against the fakecam simulator (see docs/ota.md).
 package protocol
 
 import (
@@ -173,6 +176,10 @@ func IsAllowedWrite(class, sub uint32, payload []byte) bool {
 		return len(payload) == 0
 	case class == classBrightness || class == classContrast:
 		return sub <= maxSettingsValue && len(payload) == 0
+	case class == classDevice && sub == subOTATrigger:
+		// Content (the URL) is caller-supplied and checked by OTATrigger
+		// itself; only the fixed payload length is validated here.
+		return len(payload) == otaPayloadLen
 	}
 	return false
 }

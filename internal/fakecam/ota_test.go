@@ -1,0 +1,129 @@
+// This file drives the full OTA loop against fakecam: trigger -> HTTP serve
+// -> fakecam downloads and verifies -> accept/reject is observable through
+// LastOTA. It never contacts a real camera and never flashes anything; the
+// RBL fixtures are built in-memory by BuildTestRBL (rblfixture.go), no real
+// firmware image is read or shipped.
+package fakecam_test
+
+import (
+	"context"
+	"net/netip"
+	"os"
+	"testing"
+	"time"
+
+	"iwfcam-bridge/internal/fakecam"
+	"iwfcam-bridge/internal/ota"
+	"iwfcam-bridge/internal/protocol"
+)
+
+// openOTAConn logs in to cam and returns a ready Conn; the caller must Close it.
+func openOTAConn(t *testing.T, cam *fakecam.Cam) *protocol.Conn {
+	t.Helper()
+	conn, err := protocol.Open(context.Background(), protocol.Config{
+		IP: netip.MustParseAddr("127.0.0.1"), SearchPort: cam.SearchPort(), InfoPort: cam.InfoPort(),
+		Password: "8888", Passwords: []string{"8888"},
+	})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	return conn
+}
+
+// waitOTA polls LastOTA until Fetched is true or the deadline passes.
+func waitOTA(t *testing.T, cam *fakecam.Cam) fakecam.OTAResult {
+	t.Helper()
+	for end := time.Now().Add(4 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		if r := cam.LastOTA(); r.Fetched {
+			return r
+		}
+	}
+	t.Fatal("timed out waiting for the fake camera to fetch the firmware")
+	panic("unreachable")
+}
+
+// serveAndTrigger starts an ota.Server for raw (packaged as an RBL image by
+// pack, or served as-is when pack is nil) and sends the 0x1a/3 trigger over
+// conn, then returns the fake camera's observed result.
+func serveAndTrigger(t *testing.T, cam *fakecam.Cam, conn *protocol.Conn, image []byte) fakecam.OTAResult {
+	t.Helper()
+	dir := t.TempDir()
+	path := dir + "/fw.bin"
+	if err := os.WriteFile(path, image, 0o600); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+	srv, err := ota.New(path, netip.MustParseAddr("127.0.0.1"), 0)
+	if err != nil {
+		t.Fatalf("ota.New: %v", err)
+	}
+	defer srv.Close()
+	go srv.Serve()
+
+	cmd, err := protocol.OTATrigger(srv.URL())
+	if err != nil {
+		t.Fatalf("OTATrigger: %v", err)
+	}
+	res, err := conn.Write(context.Background(), cmd, 2*time.Second)
+	if err != nil || !res.Acked {
+		t.Fatalf("trigger not acked: acked=%v err=%v", res.Acked, err)
+	}
+	return waitOTA(t, cam)
+}
+
+// TestOTAGoodImageAccepted drives the full loop with a valid RBL fixture and
+// checks the fake camera fetches and accepts it.
+func TestOTAGoodImageAccepted(t *testing.T) {
+	cam, err := fakecam.New(fakecam.Config{Password: "8888", AcceptHashed: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cam.Close()
+	conn := openOTAConn(t, cam)
+
+	image := fakecam.BuildTestRBL([]byte("a tiny synthetic firmware payload, not a real image"))
+	res := serveAndTrigger(t, cam, conn, image)
+	if !res.Accepted || res.Reason != "" {
+		t.Errorf("good image: accepted=%v reason=%q", res.Accepted, res.Reason)
+	}
+}
+
+// TestOTACorruptedBodyRejected flips one byte of the encrypted body (after
+// the header CRCs were computed over the good body), which must break the
+// body-CRC32 check and be rejected.
+func TestOTACorruptedBodyRejected(t *testing.T) {
+	cam, err := fakecam.New(fakecam.Config{Password: "8888", AcceptHashed: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cam.Close()
+	conn := openOTAConn(t, cam)
+
+	image := fakecam.BuildTestRBL([]byte("another tiny synthetic firmware payload"))
+	const rblHeaderLen = 96
+	if len(image) <= rblHeaderLen {
+		t.Fatal("fixture too short to corrupt its body")
+	}
+	image[rblHeaderLen] ^= 0xff // flip the first body byte, header untouched
+
+	res := serveAndTrigger(t, cam, conn, image)
+	if res.Accepted {
+		t.Error("corrupted image was accepted")
+	}
+	if res.Reason == "" {
+		t.Error("corrupted image: no reject reason recorded")
+	}
+}
+
+// TestOTAURLTooLongRejected checks that a URL longer than the documented
+// field is refused by OTATrigger itself, before anything is sent.
+func TestOTAURLTooLongRejected(t *testing.T) {
+	longURL := "http://127.0.0.1/" + string(make([]byte, 200))
+	_, err := protocol.OTATrigger(longURL)
+	if err == nil {
+		t.Fatal("expected ErrOTAURLTooLong, got nil")
+	}
+	if err != protocol.ErrOTAURLTooLong {
+		t.Errorf("unexpected error: %v", err)
+	}
+}

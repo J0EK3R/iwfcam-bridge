@@ -8,6 +8,7 @@
 | `search` | `iwfcam-bridge search` | List the cameras on the LAN. |
 | `info` | `iwfcam-bridge info --ip <camera>` | Read-only status report. |
 | `set` | `iwfcam-bridge set --ip <camera> ...` | Change night vision, status LED, brightness, contrast, flip, mirror. |
+| `ota` | `iwfcam-bridge ota --ip <camera> --file <path>` | Trigger a firmware OTA. **Simulation only, see [ota.md](ota.md) - verified against the fakecam simulator, unvalidated on real hardware.** |
 
 A first argument that is not a flag and not one of these words is an error (exit code 2). Results go to stdout,
 logs to stderr. The stream options are described in [go2rtc.md](go2rtc.md).
@@ -127,6 +128,31 @@ flip: toggled (acknowledged, state not readable)
 
 `--json`: `{"results":[{"setting":"night_vision","requested":true,"acked":true,"confirmed":true,"observed":true}]}`
 (`confirmed` is `null` for toggles and with `--no-verify`).
+
+## ota
+
+```
+iwfcam-bridge ota --ip HOST --file PATH [--bind HOST:PORT] [--serve-for 60s] [--timeout 3s] [--json]
+```
+
+**Read [ota.md](ota.md) before using this.** It starts a small local HTTP server for the firmware file at `--file`
+and sends the camera the OTA trigger (class 0x1a / sub 3) with that server's URL. The camera is expected to fetch
+and verify the file itself; `ota` only reports whether the trigger was **acknowledged**, not whether the download
+or the verification on the camera succeeded (the real protocol does not report that back over the session).
+
+- `--file` is required and must point at a readable, non-empty file; it is never copied or embedded anywhere, only
+  served from that path while the command runs.
+- `--bind` overrides the automatically detected LAN address and port (default: the bridge's own LAN interface
+  towards the camera, auto-detected, ephemeral port).
+- `--serve-for` (default 60 s) is how long the HTTP server keeps running after the trigger is acknowledged, so the
+  camera has time to perform its GET asynchronously.
+- Exit code 0 only means "acknowledged"; 1 is a runtime error (not acknowledged, or the HTTP server failed); 2 is a
+  usage or login error (nothing was sent).
+
+```
+firmware url: http://192.0.2.5:54321/firmware.bin
+trigger acked: true
+```
 
 ## Safety
 

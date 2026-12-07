@@ -1,6 +1,6 @@
-// This file holds what the subcommands search, info and set share: dispatch,
-// the common flag set, password resolution, the protocol configuration and
-// opening a Conn with the exit code mapping of login errors.
+// This file holds what the subcommands search, info, set and ota share:
+// dispatch, the common flag set, password resolution, the protocol
+// configuration and opening a Conn with the exit code mapping of login errors.
 package main
 
 import (
@@ -16,8 +16,8 @@ import (
 	"iwfcam-bridge/internal/protocol"
 )
 
-// runSubcommand dispatches "search", "info", "set" and the explicit "stream"
-// alias; any other word is a usage error.
+// runSubcommand dispatches "search", "info", "set", "ota" and the explicit
+// "stream" alias; any other word is a usage error.
 func runSubcommand(ctx context.Context, name string, args []string, lookup func(string) (string, bool), stdout, stderr io.Writer) int {
 	switch name {
 	case "search":
@@ -26,10 +26,12 @@ func runSubcommand(ctx context.Context, name string, args []string, lookup func(
 		return cmdInfo(ctx, args, lookup, stdout, stderr)
 	case "set":
 		return cmdSet(ctx, args, lookup, stdout, stderr)
+	case "ota":
+		return cmdOTA(ctx, args, lookup, stdout, stderr)
 	case "stream":
 		return run(ctx, args, lookup, stdout, stderr)
 	}
-	fmt.Fprintf(stderr, "iwfcam-bridge: unknown command %q (commands: search, info, set; or flags for the stream mode)\n", name)
+	fmt.Fprintf(stderr, "iwfcam-bridge: unknown command %q (commands: search, info, set, ota; or flags for the stream mode)\n", name)
 	return exitConfig
 }
 
