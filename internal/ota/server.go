@@ -14,10 +14,15 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"time"
 )
 
 // urlPath is the fixed path the firmware is served under.
 const urlPath = "/firmware.bin"
+
+// readHeaderTimeout bounds how long a client may take to send its request
+// headers (protects the short-lived LAN service against slow connections).
+const readHeaderTimeout = 10 * time.Second
 
 // Server serves exactly one firmware file over plain HTTP on the LAN.
 type Server struct {
@@ -52,7 +57,7 @@ func New(filePath string, bindIP netip.Addr, port int) (*Server, error) {
 		w.Header().Set("Content-Type", "application/octet-stream")
 		http.ServeFile(w, r, filePath)
 	})
-	return &Server{ln: ln, srv: &http.Server{Handler: mux}}, nil
+	return &Server{ln: ln, srv: &http.Server{Handler: mux, ReadHeaderTimeout: readHeaderTimeout}}, nil
 }
 
 // URL returns the download URL the camera should fetch: "http://<bound

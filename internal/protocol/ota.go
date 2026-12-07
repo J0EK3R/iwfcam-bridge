@@ -6,8 +6,7 @@
 // firmware does not report it back here - this is a one-way trigger).
 //
 // Layout and limits are reconstructed from static firmware analysis (task
-// 080, see ~/apk-analysis/iwfcam/notes/90-ota-patch.md and docs/ota.md in this
-// repository); it was never confirmed against real hardware. Only the overall
+// 080 firmware analysis notes, see also docs/ota.md in this repository); it was never confirmed against real hardware. Only the overall
 // payload size (~0xcc bytes) and the URL field size (up to ~0x98 bytes) are
 // documented from the static analysis; the exact split between the URL field
 // and the trailing bytes is this file's own assumption (see docs/ota.md):
@@ -35,7 +34,7 @@ var ErrOTAURLTooLong = fmt.Errorf(
 
 // OTATrigger returns the OTA trigger write: on acknowledgement the camera
 // starts downloading url over its own HTTP client and applies the package
-// after its own verification (pack-header checks, header-CRC32, body-CRC32,
+// after its own verification (header-CRC32, body-CRC32,
 // size checks - see docs/ota.md). Step 1 of task 081 only ever points this at
 // a fakecam simulator; it must never be sent to real hardware.
 func OTATrigger(url string) (Cmd, error) {

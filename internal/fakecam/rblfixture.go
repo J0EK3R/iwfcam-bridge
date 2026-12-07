@@ -1,8 +1,8 @@
 // This file builds a minimal, fully valid "RBL" OTA test fixture using the
 // same packaging recipe the vendor's packager uses (gzip -> PKCS#7 pad ->
 // AES-256-CBC -> 96 byte RBL header with CRC32/size fields), reconstructed
-// from static firmware analysis (task 080) and ported from
-// ~/apk-analysis/iwfcam/tools/fw_pack_rbl.py. It exists ONLY to build tiny
+// from static firmware analysis (task 080) and ported from the packer used
+// for that analysis. It exists ONLY to build tiny
 // synthetic images for tests (see fakecam's package doc comment): no real
 // firmware is used, read or shipped anywhere in this repository. The gzip
 // header bytes are not byte-for-byte identical to the vendor's custom header

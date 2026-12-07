@@ -1,0 +1,2 @@
+- [Go toolchain location](toolchain_go.md) — `go`/`gofmt` not on PATH, use `/home/claude/tools/go/bin`
+- [Task 081 OTA lessons](feedback_task081_ota.md) — per-task push override beats project convention; document unconfirmed protocol-field assumptions explicitly

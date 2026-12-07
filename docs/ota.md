@@ -3,9 +3,8 @@
 > **WARNING - unvalidated on real hardware, brick risk.**
 > Everything in this document and in the `ota` subcommand has been exercised **only** against the `fakecam`
 > simulator in this repository's test suite. It has **never** been run against a real camera. The facts about the
-> camera's firmware below come from a static analysis of the firmware image (task 080, kept outside this repo at
-> `~/apk-analysis/iwfcam/notes/90-ota-patch.md`); they are reconstructed from disassembly, not observed on
-> hardware. Before ever pointing `ota` at a real camera:
+> camera's firmware below come from a static analysis of the firmware image (task 080); they are reconstructed
+> from disassembly, not observed on hardware. Before ever pointing `ota` at a real camera:
 > - There is **no signature check and no FNV/hash recomputation on the device** - the device accepts any package
 >   whose RBL header and body CRC-32 fields are internally consistent, whatever its actual content is. A CRC-valid
 >   but functionally broken image will boot into a dead app.
@@ -61,7 +60,8 @@ trailing bytes, the trigger would need to be revisited.
 
 In this order, as reconstructed from the firmware disassembly:
 
-1. **Pack-header check.** An unrecognised pack type is rejected ("Unknown PackHead").
+1. **Pack-header type check.** An unrecognised pack type is rejected ("Unknown PackHead"). **Not modelled by
+   fakecam**: the exact field layout of this check is not known from the analysis.
 2. **Magic normalisation.** The RBL header's 4-byte magic is **not required** to already read `"RBL\0"` - if it
    doesn't, the device overwrites it with `"RBL\0"` before computing the header CRC. This is why genuine vendor
    packages actually carry a *different* 4 bytes (`20 20 80 0c`) in that slot: the device always normalises it
@@ -78,9 +78,11 @@ never re-verifies the plaintext/raw image at download time. The AES decryption a
 the device's **next boot**, not during the download; the gzip stream's own CRC-32 trailer is what would catch a
 corrupted *plaintext* at that later point, which is out of scope for everything this repository simulates.
 
-`fakecam`'s [`verifyRBL`](../internal/fakecam/ota.go) ports checks 2-6 above exactly (it has no OTA partition, so
-step 5 uses a stand-in size limit). Step 1 (pack-header type) is not separately modelled because its exact field
-layout was not pinned down by the static analysis; a too-short image is rejected as a stand-in for it.
+`fakecam`'s [`verifyRBL`](../internal/fakecam/ota.go) ports checks 2-6 above (it has no OTA partition, so
+step 5 uses a stand-in size limit). Step 1 (pack-header type) is **not implemented** because its exact field
+layout was not pinned down by the static analysis; fakecam only rejects an image too short to hold the 96 byte
+header, which is a parsing guard, not the pack-type check. Do not read a fakecam "accept" as proof that the
+real device's pack-type check passes.
 
 ### RBL package format
 
@@ -96,23 +98,22 @@ in the firmware's own packaging tool).
 
 ## Building a "cloud raus" image from your own firmware
 
-**Only ever do this with a firmware image you downloaded yourself, from your own camera** (e.g. via the vendor
-app's own update check, or the HTTP download path documented in
-`~/apk-analysis/iwfcam/notes/70-firmware-update.md`). Do not use an image from an untrusted source: there is no
+**Only ever do this with a firmware image you downloaded yourself, from your own camera** (e.g. from the vendor's
+public update server). Do not use an image from an untrusted source: there is no
 signature check on the device, so a malicious image is just as "valid" as a legitimate one.
 
-1. Unpack the stock image to the raw app partition image with `fw_unpack_rbl.py` (outside this repo, see
-   `~/apk-analysis/iwfcam/tools/`):
+1. Unpack the stock image to the raw app partition image with an RBL unpacker (AES-256-CBC decrypt with the
+   public default key/IV, then gunzip; not part of this repo; shown as `fw_unpack_rbl.py`):
    ```sh
    python3 -I fw_unpack_rbl.py BK56-W2C-<version>.bin app-<version>.raw.bin
    ```
 2. Apply the "cloud raus" patch: the camera's config-defaults loader writes four cloud/relay server strings
    (hostnames/IPs) into its live nvram store on first boot / factory reset. Overwriting those same-length,
    NUL-padded string slots in the raw image with `0.0.0.0` (same length, zero-padded) means the camera never has a
-   cloud/relay address to dial. The byte offsets are documented in
-   `~/apk-analysis/iwfcam/notes/90-ota-patch.md` ("Patch catalogue - LOW risk"); this repository does not script
+   cloud/relay address to dial. The byte offsets come from the
+   firmware analysis notes (task 080, "low risk" patch catalogue); this repository does not script
    the patch itself (it only builds and serves the result).
-3. Repack with `fw_pack_rbl.py` (the same recipe `BuildTestRBL` in
+3. Repack with an RBL packer, shown as `fw_pack_rbl.py` (not part of this repo; the same recipe `BuildTestRBL` in
    [`internal/fakecam/rblfixture.go`](../internal/fakecam/rblfixture.go) uses for its tiny test fixtures, but on
    your real raw image):
    ```sh

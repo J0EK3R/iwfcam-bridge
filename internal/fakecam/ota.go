@@ -1,11 +1,11 @@
 // This file implements the simulated camera's OTA responder: on receiving the
 // 0x1a/3 trigger (see internal/protocol/ota.go and docs/ota.md) it acknowledges
 // the command, then performs the HTTP GET of the given URL itself and runs the
-// SAME verification checks the real firmware runs before it would write a
-// downloaded package to the OTA partition (pack length, "RBL" magic
-// normalisation, header-CRC32, body-CRC32, size-fits-partition, full-length -
-// see ~/apk-analysis/iwfcam/notes/90-ota-patch.md), ported here from the static
-// analysis. Nothing is actually written anywhere: this only records
+// verification checks the real firmware is reconstructed to run before it
+// would write a downloaded package to the OTA partition ("RBL" magic
+// normalisation, header-CRC32, full-length, size-fits-partition, body-CRC32),
+// ported from the static firmware analysis (task 080). The firmware's
+// pack-type check is NOT modelled (its field layout is unknown). Nothing is actually written anywhere: this only records
 // accept/reject for the tests. No real camera is involved; fakecam is used by
 // tests only.
 package fakecam
@@ -116,14 +116,16 @@ func (c *Cam) runOTA(url string) {
 }
 
 // verifyRBL ports the device-side apply-time checks (see the package doc
-// comment): pack length, "RBL" magic normalisation, header-CRC32,
-// full-length, size-fits-partition and body-CRC32, in the order the firmware
-// runs them. It never decrypts or decompresses the body: those steps run on
+// comment): "RBL" magic normalisation, header-CRC32, full-length,
+// size-fits-partition and body-CRC32, in the order the firmware is
+// reconstructed to run them. The firmware's pack-type check is NOT ported
+// (its layout is unknown); the only extra guard is that an image shorter than
+// the header cannot be parsed at all. It never decrypts or decompresses the body: those steps run on
 // the device's own next boot and are out of scope for the download-time
 // accept/reject decision this file simulates.
 func verifyRBL(img []byte) error {
 	if len(img) < rblHeaderLen {
-		return fmt.Errorf("Unknown PackHead: pack of %d bytes is shorter than the %d byte header", len(img), rblHeaderLen)
+		return fmt.Errorf("pack of %d bytes is shorter than the %d byte header", len(img), rblHeaderLen)
 	}
 	header := append([]byte(nil), img[:rblHeaderLen]...)
 	// The device normalises the magic to "RBL\0" before checking the header
