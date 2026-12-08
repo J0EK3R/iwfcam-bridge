@@ -24,7 +24,11 @@ import (
 
 // otaURLFieldLen mirrors protocol.otaURLFieldLen without importing the
 // protocol package: fakecam is an independent description of the camera.
-const otaURLFieldLen = 0x98
+const (
+	otaURLOffset   = 4    // URL starts after the opcode byte and 3 reserved bytes
+	otaURLFieldLen = 0x98 // size of the URL field (incl. the NUL)
+	otaOpStart     = 0x01 // payload byte 0 must carry the start opcode
+)
 
 // rblHeaderLen is the RBL header size (internal/rbl). maxPartitionSize stands
 // in for the real OTA/app partition size: a SIMULATION value only (the real
@@ -59,8 +63,11 @@ func (c *Cam) LastOTA() OTAResult {
 // it fetches anything) and starts the simulated download+verify in the
 // background so the session loop is not blocked by the HTTP round trip.
 func (c *Cam) handleOTATriggerLocked(conn *net.UDPConn, src netip.AddrPort, payload []byte) {
-	url := parseOTAURL(payload)
+	url, ok := parseOTAURL(payload)
 	c.ackLocked(conn, src, 0x1a)
+	if !ok {
+		return // not a start request (wrong opcode): acknowledged, nothing is downloaded
+	}
 	c.wg.Add(1)
 	go func() {
 		defer c.wg.Done()
@@ -68,16 +75,21 @@ func (c *Cam) handleOTATriggerLocked(conn *net.UDPConn, src netip.AddrPort, payl
 	}()
 }
 
-// parseOTAURL extracts the NUL-terminated URL string from the first
-// otaURLFieldLen bytes of the trigger payload.
-func parseOTAURL(p []byte) string {
+// parseOTAURL extracts the NUL-terminated URL string from the URL field
+// (otaURLFieldLen bytes at offset otaURLOffset) of the trigger payload. ok is
+// false when the payload is too short or byte 0 is not the start opcode.
+func parseOTAURL(p []byte) (url string, ok bool) {
+	if len(p) <= otaURLOffset || p[0] != otaOpStart {
+		return "", false
+	}
+	p = p[otaURLOffset:]
 	if len(p) > otaURLFieldLen {
 		p = p[:otaURLFieldLen]
 	}
 	if i := bytes.IndexByte(p, 0); i >= 0 {
 		p = p[:i]
 	}
-	return string(p)
+	return string(p), true
 }
 
 // runOTA performs the HTTP GET and the RBL verification, then stores the

@@ -6,9 +6,11 @@
 package fakecam_test
 
 import (
+	"bytes"
 	"context"
 	"net/netip"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -125,5 +127,32 @@ func TestOTAURLTooLongRejected(t *testing.T) {
 	}
 	if err != protocol.ErrOTAURLTooLong {
 		t.Errorf("unexpected error: %v", err)
+	}
+}
+
+// TestOTATriggerLayout checks the exact payload bytes: opcode 0x01, three
+// reserved zero bytes, the URL at offset 4, NUL and zero padding up to 0xcc.
+func TestOTATriggerLayout(t *testing.T) {
+	const url = "http://192.0.2.1:8000/fw.bin"
+	cmd, err := protocol.OTATrigger(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := cmd.Payload
+	if len(p) != 0xcc {
+		t.Fatalf("payload length = %d, want 204", len(p))
+	}
+	if !bytes.Equal(p[:4], []byte{0x01, 0, 0, 0}) {
+		t.Errorf("header = % x, want 01 00 00 00", p[:4])
+	}
+	if string(p[4:4+len(url)]) != url {
+		t.Errorf("URL not at offset 4: %q", p[4:4+len(url)])
+	}
+	if !bytes.Equal(p[4+len(url):], make([]byte, len(p)-4-len(url))) {
+		t.Error("bytes after the URL are not all zero")
+	}
+	// The longest URL (151 bytes + NUL) must still be accepted.
+	if _, err := protocol.OTATrigger(strings.Repeat("h", 151)); err != nil {
+		t.Errorf("151-byte URL rejected: %v", err)
 	}
 }

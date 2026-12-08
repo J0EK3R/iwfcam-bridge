@@ -5,15 +5,12 @@
 // and the bridge never sees the download outcome over the protocol (the real
 // firmware does not report it back here - this is a one-way trigger).
 //
-// Layout and limits are reconstructed from static firmware analysis (task
-// 080 firmware analysis notes, see also docs/ota.md in this repository); it was never confirmed against real hardware. Only the overall
-// payload size (~0xcc bytes) and the URL field size (up to ~0x98 bytes) are
-// documented from the static analysis; the exact split between the URL field
-// and the trailing bytes is this file's own assumption (see docs/ota.md):
-// the URL occupies the whole 0x98 byte field at the start of the payload,
-// NUL-terminated and zero-padded, and the remaining bytes of the 0xcc byte
-// payload are zero-filled (the device does not need id/UPKType/CurrVer for a
-// self-constructed trigger, see the notes referenced above).
+// Layout and limits (payload of 0xcc bytes): byte 0 is the opcode (0x01 =
+// start the download, 0x00 would be a status poll), bytes 1..3 are reserved
+// zero, the URL follows as NUL-terminated ASCII at offset 4 in a field of 0x98
+// bytes (including the NUL), the rest is zero. Only camera firmware builds that
+// implement URL-based OTA act on it; others merely acknowledge the command.
+// It was never confirmed against real hardware (see docs/ota.md).
 package protocol
 
 import "fmt"
@@ -23,7 +20,9 @@ import "fmt"
 const (
 	subOTATrigger  = 3    // class classDevice, sub 3: URL-based self-download trigger
 	otaPayloadLen  = 0xcc // total payload length of the 0x1a/3 record
-	otaURLFieldLen = 0x98 // size of the URL field, NUL-terminated, at payload offset 0
+	otaURLOffset   = 4    // the URL starts after the opcode byte and 3 reserved bytes
+	otaURLFieldLen = 0x98 // size of the URL field (incl. the terminating NUL)
+	otaOpStart     = 0x01 // payload byte 0: start the download (0x00 = status poll)
 )
 
 // ErrOTAURLTooLong is returned when the firmware URL does not fit the URL
@@ -42,6 +41,7 @@ func OTATrigger(url string) (Cmd, error) {
 		return Cmd{}, ErrOTAURLTooLong
 	}
 	p := make([]byte, otaPayloadLen)
-	copy(p, url) // the zero-filled buffer NUL-terminates and pads the rest
+	p[0] = otaOpStart           // bytes 1..3 stay zero (reserved)
+	copy(p[otaURLOffset:], url) // the zero-filled buffer NUL-terminates and pads the rest
 	return Cmd{Name: "ota trigger", Class: classDevice, Sub: subOTATrigger, Payload: p}, nil
 }

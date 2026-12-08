@@ -44,9 +44,14 @@ download URL. Implemented in [`internal/protocol/ota.go`](../internal/protocol/o
 
 ```
 payload (0xcc = 204 bytes total)
-  offset 0x00: URL, NUL-terminated ASCII, zero-padded, at most 0x98 (152) bytes including the NUL
-  offset 0x98..0xcc: zero-filled (52 bytes)
+  offset 0x00     : 0x01 (start download; 0x00 would be a status poll)
+  offset 0x01..03 : 0x00 (reserved)
+  offset 0x04     : URL, NUL-terminated ASCII, at most 0x98 (152) bytes including the NUL
+  offset 0x9c..cc : zero-filled
 ```
+
+Only camera firmware builds that implement URL-based OTA act on this command; other builds merely acknowledge it
+and never download anything.
 
 The overall payload size (~0xcc bytes) and the URL field size (up to ~0x98 bytes) are documented from the static
 analysis of the controller/camera. **The exact split between the URL field and the trailing bytes is this
