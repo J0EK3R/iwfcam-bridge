@@ -53,13 +53,11 @@ payload (0xcc = 204 bytes total)
 Only camera firmware builds that implement URL-based OTA act on this command; other builds merely acknowledge it
 and never download anything.
 
-The overall payload size (~0xcc bytes) and the URL field size (up to ~0x98 bytes) are documented from the static
-analysis of the controller/camera. **The exact split between the URL field and the trailing bytes is this
-implementation's own assumption**: the controller's real trigger, built from a `queryUpgrade` answer, would also
-carry an `id`, `UPKType`, `UPKTypeString` and `CurrVer` in that trailing space so the *camera* could in principle
-re-derive the same URL - but since we hand it a complete, ready-made URL directly, those fields are not needed and
-are left zero. This has not been confirmed against a real camera; if it turns out the camera validates those
-trailing bytes, the trigger would need to be revisited.
+The layout is that of the controller's own trigger builder: a payload of 0xcc bytes in total, byte 0 is the opcode
+(`0x01` = start the download), bytes 1..3 are reserved and zero, and the URL follows as NUL-terminated ASCII at
+offset 4 (field of 0x98 bytes including the NUL); the rest is zero. Since we hand the camera a complete, ready-made
+URL, no further fields are needed. fakecam requires byte 0 to be `0x01` and reads the URL from offset 4; a payload
+with another opcode is acknowledged but nothing is downloaded.
 
 ### Verification on the camera (reconstructed, unverified on hardware)
 

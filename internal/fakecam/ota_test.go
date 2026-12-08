@@ -156,3 +156,31 @@ func TestOTATriggerLayout(t *testing.T) {
 		t.Errorf("151-byte URL rejected: %v", err)
 	}
 }
+
+// TestOTAWrongOpcodeIsAckedButIgnored sends a 0x1a/3 payload whose byte 0 is
+// not the start opcode (here the old offset-0 layout): the command is still
+// acknowledged, but the fake camera must not download anything.
+func TestOTAWrongOpcodeIsAckedButIgnored(t *testing.T) {
+	cam, err := fakecam.New(fakecam.Config{Password: "8888", AcceptHashed: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cam.Close()
+	conn := openOTAConn(t, cam)
+
+	good, err := protocol.OTATrigger("http://127.0.0.1:9/fw.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := good
+	bad.Payload = make([]byte, len(good.Payload))
+	copy(bad.Payload, "http://127.0.0.1:9/fw.bin") // URL at offset 0, byte 0 = 'h' != 0x01
+	res, err := conn.Write(context.Background(), bad, 2*time.Second)
+	if err != nil || !res.Acked {
+		t.Fatalf("trigger not acked: acked=%v err=%v", res.Acked, err)
+	}
+	time.Sleep(200 * time.Millisecond) // give a (wrongly started) download time to register
+	if r := cam.LastOTA(); r.URL != "" || r.Fetched {
+		t.Errorf("fakecam acted on a wrong-opcode trigger: %+v", r)
+	}
+}
