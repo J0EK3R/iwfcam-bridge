@@ -86,6 +86,9 @@ func newSDModel(cfg Config) sdModel {
 	if m.files == nil && !cfg.SDEmpty {
 		m.files = SampleSDFiles()
 	}
+	if cfg.SDEmpty { // a card without recordings has no used space
+		m.free = m.size
+	}
 	if cfg.NoCard { // a camera without a card reports 0 / 0 and lists nothing
 		m.size, m.free, m.files = 0, 0, nil
 	}
@@ -280,7 +283,7 @@ func reliableFrame(pktid uint32, dglen int, last bool, fragoff int, data []byte)
 // one of the frames (at most 8 rounds).
 func (c *Cam) startListLocked(conn *net.UDPConn, dst netip.AddrPort) {
 	c.sendControlLocked(conn, dst, typeResponse, 0x0f, 2, nil)
-	if c.sd.size <= 0 || (len(c.sd.files) == 0 && c.cfg.SDEmpty) || c.silent || c.closed {
+	if c.sd.size <= 0 || c.cfg.SDListNoData || (len(c.sd.files) == 0 && c.cfg.SDEmpty) || c.silent || c.closed {
 		return
 	}
 	dg := c.listDatagramLocked()

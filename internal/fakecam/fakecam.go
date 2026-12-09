@@ -63,6 +63,7 @@ type Config struct {
 	SDDupFragments      bool          // send every list frame twice with the same packet id
 	SDDropFirstFragment bool          // lose the last fragment of the first list transmission
 	SDFormatDelay       time.Duration // time until a format wipes the card
+	SDListNoData        bool          // answer a list request only with the empty acknowledgement
 }
 
 // Cmd is a control record received from the client (heartbeats excluded).

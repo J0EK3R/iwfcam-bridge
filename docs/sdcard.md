@@ -69,8 +69,12 @@ entry:          +0x00 name (NUL terminated, YYYY-MM-DD_HH-MM-SS.avi) | +0x48 ind
 The entry count is recomputed from the payload length when the header disagrees. Start and end are the camera's
 **local wall clock** as seconds since 1970, without a time zone; the bridge prints them as naive local ISO strings
 (`2026-12-09T08:20:14`) and never converts them. Files are AVI. A card that was just formatted lists nothing until the
-first clip is closed; a camera that answers a list request only with the empty acknowledgement is reported as an empty
-list.
+first clip is closed. A camera that answers a list request only with the empty acknowledgement is reported as an empty
+list when the card shows no used space. On a card with used space the missing list is an error, so a lost list never
+looks like "0 recordings" (a clip that is being written already counts as used space).
+
+`sdcard format` reports "verified" when, after the format was sent, the card reports all space free (free == size).
+On a card that was already empty this holds at once, so it shows the card state, not that data was erased.
 
 ### Night-vision schedule (class 0x13)
 

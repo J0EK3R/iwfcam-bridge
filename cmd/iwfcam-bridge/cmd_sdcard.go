@@ -259,12 +259,17 @@ func sdFormatCmd(ctx context.Context, args []string, lookup func(string) (string
 		fmt.Fprintln(stderr, "iwfcam-bridge sdcard format: aborted, nothing was sent")
 		return exitRuntime
 	}
+	// "Verified" means: after the format was sent the card reports all space free
+	// (free == size). On a card that was already empty that holds at once.
 	before, after, err := conn.FormatSD(ctx, protocol.FormatOptions{ConfirmErase: true, PollTimeout: timeout})
 	out := sdFormatOut{Before: newSDStatus(before), After: newSDStatus(after), Verified: err == nil}
 	if asJSON {
 		_ = encodeJSON(stdout, out)
 	} else {
 		fmt.Fprintf(stdout, "before: %d MiB used of %d MiB\nafter:  %d MiB used of %d MiB\n", out.Before.UsedMiB, out.Before.TotalMiB, out.After.UsedMiB, out.After.TotalMiB)
+		if err == nil {
+			fmt.Fprintln(stdout, "verified: the card reports all space free (also true at once for a card that was already empty)")
+		}
 	}
 	switch {
 	case err == nil:
@@ -297,7 +302,7 @@ func parseRecMode(s string) (uint32, error) {
 
 // buildSDMutation turns the flag values into a mutation plus a description of
 // what was requested. Empty strings are "not given".
-func buildSDMutation(mode, audio, loop string, clip int) (protocol.SDMutation, map[string]any, error) {
+func buildSDMutation(mode, audio, loop string, clip *int) (protocol.SDMutation, map[string]any, error) {
 	var m protocol.SDMutation
 	req := map[string]any{}
 	if mode != "" {
@@ -320,9 +325,12 @@ func buildSDMutation(mode, audio, loop string, clip int) (protocol.SDMutation, m
 		}
 		*f.dst, req[f.key] = &v, v
 	}
-	if clip != 0 {
-		v := uint32(clip)
-		m.ClipMinutes, req["clip_minutes"] = &v, clip
+	if clip != nil { // an explicit 0 is given and must reach Validate (range 1..30)
+		if *clip < 0 {
+			return m, nil, fmt.Errorf("--clip-minutes: %d is out of range", *clip)
+		}
+		v := uint32(*clip)
+		m.ClipMinutes, req["clip_minutes"] = &v, *clip
 	}
 	if m.Empty() {
 		return m, nil, errors.New("nothing to set: give at least one of --rec-mode, --record-audio, --loop, --clip-minutes")
@@ -339,7 +347,9 @@ func sdConfigCmd(ctx context.Context, args []string, lookup func(string) (string
 	var clip int
 	var noVerify, asJSON bool
 	var timeout time.Duration
+	var fset *flag.FlagSet
 	sc, code := parseSub("sdcard config", args, lookup, stdout, stderr, true, func(fs *flag.FlagSet) {
+		fset = fs
 		fs.StringVar(&mode, "rec-mode", "", "recording mode: off, event or schedule")
 		fs.StringVar(&audio, "record-audio", "", "record audio: on or off")
 		fs.StringVar(&loop, "loop", "", "overwrite the oldest recordings when full: on or off")
@@ -355,7 +365,13 @@ func sdConfigCmd(ctx context.Context, args []string, lookup func(string) (string
 		fmt.Fprintln(stderr, "iwfcam-bridge: --timeout must be greater than zero")
 		return exitConfig
 	}
-	mut, req, err := buildSDMutation(mode, audio, loop, clip)
+	var clipArg *int
+	fset.Visit(func(f *flag.Flag) {
+		if f.Name == "clip-minutes" {
+			clipArg = &clip
+		}
+	})
+	mut, req, err := buildSDMutation(mode, audio, loop, clipArg)
 	if err != nil {
 		fmt.Fprintln(stderr, "iwfcam-bridge sdcard config:", err)
 		return exitConfig

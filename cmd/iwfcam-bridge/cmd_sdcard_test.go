@@ -196,6 +196,8 @@ func TestSDConfigValidatesBeforeConnecting(t *testing.T) {
 		{},
 		{"--clip-minutes", "31"},
 		{"--clip-minutes", "-2"},
+		{"--clip-minutes", "0"},
+		{"--clip-minutes", "0", "--loop", "off"},
 		{"--rec-mode", "always"},
 		{"--loop", "maybe"},
 	} {
@@ -273,5 +275,15 @@ func TestIRSetValidationAndRevert(t *testing.T) {
 	noack := newFake(t, fakecam.Config{NoAck: true})
 	if code, _, _ := subcli(t, noack, "ir", "set", "--ip", "127.0.0.1", "--on", "20:00", "--off", "05:00", "--timeout", "600ms"); code != exitRuntime {
 		t.Errorf("no ack: code %d", code)
+	}
+}
+
+func TestSDListLostListOnUsedCardIsAnError(t *testing.T) {
+	// The camera acknowledges the list request but never delivers the list, while the
+	// card shows used space: that must not look like "0 recordings".
+	cam := newFake(t, fakecam.Config{SDListNoData: true})
+	code, _, errs := subcli(t, cam, "sdcard", "list", "--ip", "127.0.0.1", "--timeout", "900ms")
+	if code != exitRuntime || errs == "" {
+		t.Errorf("code %d %q", code, errs)
 	}
 }

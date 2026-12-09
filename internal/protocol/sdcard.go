@@ -33,7 +33,7 @@ const (
 	sdConfigLen     = 120
 	sdFileHeaderLen = 12
 	sdFileEntryLen  = 108
-	sdMaxFiles      = 5000 // the camera's own cap
+	sdMaxFiles      = 5000 // upper bound on the entries accepted from one list
 	sdNameMax       = 0x24 // name field length inside an entry
 	sdNamePrintable = 0x22 // leading bytes of the name that must be printable
 )
@@ -260,7 +260,7 @@ func (f SDFile) DurationSeconds() int {
 }
 
 // printableName reports whether the leading bytes of an entry name are
-// printable ASCII and the name is not empty (the camera's own validity check).
+// printable ASCII and the name is not empty (entries with garbage names are padding, not recordings).
 func printableName(e []byte) bool {
 	if e[0] == 0 {
 		return false
@@ -286,8 +286,8 @@ func ParseSDFiles(p []byte) (files []SDFile, declared int, err error) {
 		return nil, 0, ErrShortPacket
 	}
 	declared = int(binary.LittleEndian.Uint32(p[0:]))
-	// The camera's parser always recomputes the count from the length when it
-	// disagrees with the header, so the length is authoritative.
+	// When the count in the header disagrees with the payload length, the
+	// length is trusted.
 	n := (len(p) - sdFileHeaderLen) / sdFileEntryLen
 	n = min(n, sdMaxFiles)
 	// Trim trailing garbage entries.

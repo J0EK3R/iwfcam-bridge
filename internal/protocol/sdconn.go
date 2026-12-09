@@ -48,8 +48,9 @@ func (c *Conn) ReadSDConfig(ctx context.Context, wait time.Duration) (SDConfig, 
 // ListSDFiles requests the recordings list (class 0x0f sub 2). The request is
 // repeated every 500 ms until a complete reply arrived (the camera re-sends the
 // list in reliable frames, which Conn acknowledges and reassembles). A camera
-// that only answers with the empty acknowledgement has no recordings: that is an
-// empty list, not an error.
+// that only answers with the empty acknowledgement has no recordings (an empty
+// list) when the card shows no used space; on a card with used space the missing
+// list is an error (ErrNoAnswer), so a lost list never looks like 0 recordings.
 func (c *Conn) ListSDFiles(ctx context.Context, wait time.Duration) (SDFileList, error) {
 	req, err := buildRead(c.s.id, ReadSDFiles)
 	if err != nil {
@@ -74,11 +75,17 @@ func (c *Conn) ListSDFiles(ctx context.Context, wait time.Duration) (SDFileList,
 			break
 		}
 	}
-	// Only the empty acknowledgement seen: the card holds no closed recording.
+	// Only the empty acknowledgement seen: that is an empty list only when the card
+	// really holds nothing. On a card with used space a lost list must not look like
+	// "0 recordings", so it is an error then.
 	if _, empty, _ := c.await(ctx, mark, func(r ControlRecord) bool {
 		return r.Type == RecordControlResponse && r.Class == classSD && r.Sub == subSDList && len(r.Payload) == 0
 	}, 0); empty {
-		return SDFileList{}, nil
+		cfg, err := c.ReadSDConfig(ctx, 2*time.Second)
+		if err == nil && (!cfg.CardPresent() || cfg.UsedMiB() == 0) {
+			return SDFileList{}, nil
+		}
+		return SDFileList{}, fmt.Errorf("%w: the card holds data but no list arrived", ErrNoAnswer)
 	}
 	return SDFileList{}, fmt.Errorf("%w: %v", ErrNoAnswer, ReadSDFiles)
 }
