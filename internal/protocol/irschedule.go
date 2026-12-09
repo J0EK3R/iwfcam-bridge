@@ -174,15 +174,27 @@ func DecodeIRWindows(words [3]uint32) []IRWindow {
 	return out
 }
 
-// IRChange describes a schedule write: either Disable, or an ON window.
+// IRChange describes a schedule write: Disable (mode 0 and an empty mask), SwitchOnly
+// (only the mode changes, the mask the camera holds stays) or an ON window.
 type IRChange struct {
 	Disable       bool
+	SwitchOnly    bool   // change only the mode to Mode, keep the mask
+	Mode          uint32 // 0 or IRModeActive, used with SwitchOnly
 	OnMin, OffMin int
 }
 
-// target returns the mode and mask the change asks for; disabling writes mode 0
-// with an empty mask.
-func (ch IRChange) target() (uint32, [3]uint32, error) {
+// IREnable switches the schedule on (mode 2) and keeps the mask.
+func IREnable() IRChange { return IRChange{SwitchOnly: true, Mode: IRModeActive} }
+
+// IRSwitchOff switches the schedule off (mode 0) and keeps the mask.
+func IRSwitchOff() IRChange { return IRChange{SwitchOnly: true, Mode: 0} }
+
+// target returns the mode and mask the change asks for given the schedule the
+// camera holds; disabling writes mode 0 with an empty mask.
+func (ch IRChange) target(cur IRSchedule) (uint32, [3]uint32, error) {
+	if ch.SwitchOnly {
+		return ch.Mode, cur.Words, nil
+	}
 	if ch.Disable {
 		return 0, [3]uint32{}, nil
 	}

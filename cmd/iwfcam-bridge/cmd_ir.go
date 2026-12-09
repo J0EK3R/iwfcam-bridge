@@ -3,7 +3,9 @@
 //
 //	ir show                            print the schedule
 //	ir set --on HH:MM --off HH:MM      switch the IR LED on in that daily window
-//	ir set --disable                   clear the schedule
+//	ir set --disable                   clear the schedule (mode 0, empty mask)
+//	ir enable                          switch the schedule on (mode 2), mask unchanged
+//	ir disable                         switch the schedule off (mode 0), mask unchanged
 //
 // show only reads. set writes the schedule; that write is derived from static
 // analysis and has not been verified on real hardware (docs/sdcard.md): it
@@ -66,7 +68,7 @@ func newIROut(s protocol.IRSchedule) irOut {
 // cmdIR dispatches "ir <show|set>".
 func cmdIR(ctx context.Context, args []string, lookup func(string) (string, bool), stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "iwfcam-bridge ir: missing action (show, set)")
+		fmt.Fprintln(stderr, "iwfcam-bridge ir: missing action (show, set, enable, disable)")
 		return exitConfig
 	}
 	switch args[0] {
@@ -74,8 +76,12 @@ func cmdIR(ctx context.Context, args []string, lookup func(string) (string, bool
 		return irShowCmd(ctx, args[1:], lookup, stdout, stderr)
 	case "set":
 		return irSetCmd(ctx, args[1:], lookup, stdout, stderr)
+	case "enable":
+		return irSetCmd(ctx, args[1:], lookup, stdout, stderr, protocol.IREnable())
+	case "disable":
+		return irSetCmd(ctx, args[1:], lookup, stdout, stderr, protocol.IRSwitchOff())
 	}
-	fmt.Fprintf(stderr, "iwfcam-bridge ir: unknown action %q (show, set)\n", args[0])
+	fmt.Fprintf(stderr, "iwfcam-bridge ir: unknown action %q (show, set, enable, disable)\n", args[0])
 	return exitConfig
 }
 
@@ -167,7 +173,7 @@ func buildIRChange(on, off string, disable bool) (protocol.IRChange, map[string]
 }
 
 // irSetCmd writes the schedule.
-func irSetCmd(ctx context.Context, args []string, lookup func(string) (string, bool), stdout, stderr io.Writer) int {
+func irSetCmd(ctx context.Context, args []string, lookup func(string) (string, bool), stdout, stderr io.Writer, fixed ...protocol.IRChange) int {
 	var on, off string
 	var disable, noVerify, asJSON bool
 	var timeout time.Duration
@@ -186,7 +192,17 @@ func irSetCmd(ctx context.Context, args []string, lookup func(string) (string, b
 		fmt.Fprintln(stderr, "iwfcam-bridge: --timeout must be greater than zero")
 		return exitConfig
 	}
-	ch, req, err := buildIRChange(on, off, disable)
+	var ch protocol.IRChange
+	var req map[string]any
+	var err error
+	if len(fixed) > 0 { // "ir enable" / "ir disable": only the mode, no window flags apply
+		ch, req = fixed[0], map[string]any{"enabled": fixed[0].Mode == protocol.IRModeActive}
+		if on != "" || off != "" || disable {
+			err = errors.New("enable and disable take no --on, --off or --disable")
+		}
+	} else {
+		ch, req, err = buildIRChange(on, off, disable)
+	}
 	if err != nil {
 		fmt.Fprintln(stderr, "iwfcam-bridge ir set:", err)
 		return exitConfig

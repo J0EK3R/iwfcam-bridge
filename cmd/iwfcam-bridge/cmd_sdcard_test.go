@@ -287,3 +287,22 @@ func TestSDListLostListOnUsedCardIsAnError(t *testing.T) {
 		t.Errorf("code %d %q", code, errs)
 	}
 }
+
+func TestIREnableDisableKeepTheMask(t *testing.T) {
+	cam := newFake(t, fakecam.Config{})
+	code, out, errs := subcli(t, cam, "ir", "disable", "--ip", "127.0.0.1", "--json")
+	var got irSetOut
+	if err := json.Unmarshal([]byte(out), &got); err != nil || code != 0 || got.Confirmed == nil || !*got.Confirmed {
+		t.Fatalf("code %d %v %q %q", code, err, out, errs)
+	}
+	if st := cam.State(); st.IRMode != 0 || st.IRWords != [3]uint32{0x001FFFFF, 0, 0xFFFFE000} {
+		t.Errorf("disable changed more than the mode: %+v", st)
+	}
+	code, out, _ = subcli(t, cam, "ir", "enable", "--ip", "127.0.0.1")
+	if st := cam.State(); code != 0 || st.IRMode != 2 || st.IRWords != [3]uint32{0x001FFFFF, 0, 0xFFFFE000} || !strings.Contains(out, "19:15-05:15") {
+		t.Errorf("code %d out %q state %+v", code, out, st)
+	}
+	if code, _, _ := subcli(t, cam, "ir", "enable", "--ip", "127.0.0.1", "--on", "10:00"); code != exitConfig {
+		t.Errorf("enable with --on: code %d", code)
+	}
+}

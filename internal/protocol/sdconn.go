@@ -265,15 +265,20 @@ func (c *Conn) SetIRScheduleNoVerify(ctx context.Context, ch IRChange, wait time
 
 // setIRSchedule implements both variants.
 func (c *Conn) setIRSchedule(ctx context.Context, ch IRChange, wait time.Duration, verify bool) (IRSchedule, error) {
-	mode, words, err := ch.target()
-	if err != nil {
-		return IRSchedule{}, err
+	if !ch.SwitchOnly && !ch.Disable { // validate a window before connecting further
+		if _, err := EncodeIRWindow(ch.OnMin, ch.OffMin); err != nil {
+			return IRSchedule{}, err
+		}
 	}
 	c.opMu.Lock()
 	defer c.opMu.Unlock()
 	cur, err := c.ReadIRSchedule(ctx, wait)
 	if err != nil {
 		return IRSchedule{}, err
+	}
+	mode, words, err := ch.target(cur)
+	if err != nil {
+		return cur, err
 	}
 	payload, err := cur.WithSchedule(mode, words)
 	if err != nil {

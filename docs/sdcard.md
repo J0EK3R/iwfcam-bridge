@@ -108,6 +108,7 @@ iwfcam-bridge sdcard config --ip CAMERA --rec-mode event        # and back to th
 iwfcam-bridge ir show --ip CAMERA
 iwfcam-bridge ir set --ip CAMERA --on 19:15 --off 05:15         # no-op write: same times as shown
 iwfcam-bridge ir set --ip CAMERA --on 20:00 --off 06:00         # change, then restore the old times
+iwfcam-bridge ir disable --ip CAMERA                            # mode 0, window kept; then ir enable (mode 2)
 ```
 
 Exit code 3 on any of these means the camera acknowledged the write but reports other values.
