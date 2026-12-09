@@ -167,6 +167,7 @@ All actions take the common options and `--json` (one JSON object) and `--timeou
 | `sdcard list` | Recordings: name, start, end (camera local time, no time zone), duration, size in bytes. Default timeout 8 s. |
 | `sdcard format --confirm-erase [--yes]` | **ERASES the card.** Without `--confirm-erase` nothing is sent (exit 2). Asks to type `ERASE` unless `--yes`. Refuses without a card. Exit 3 if the card does not report all space free within `--timeout` (15 s). |
 | `sdcard config [--rec-mode off\|event\|schedule] [--record-audio on\|off] [--loop on\|off] [--clip-minutes 1..30] [--no-verify]` | Change record settings (at least one flag). Read-modify-write with read-back. **Derived from static analysis, not verified on hardware.** |
+| `sdcard download\|thumb\|play <name> [--dump-raw FILE] [--seconds N]` | Read-only raw capture of the download, thumbnail and playback replies (formats not verified), see [sdcard.md](sdcard.md). |
 | `ir show` | The schedule: `19:15-05:15` or `off`, mode, the three slot words. |
 | `ir enable` / `ir disable` | Switch the schedule on (mode 2) or off (mode 0); the window (mask) the camera holds stays. Read-modify-write with read-back. **Derived from static analysis, not verified on hardware.** |
 | `ir set (--on HH:MM --off HH:MM \| --disable) [--no-verify]` | Set the daily IR LED window (15 minute grid; `--off` earlier than `--on` means the next morning) or clear it (`--disable`: mode 0 and an empty mask). Read-modify-write with read-back. **Derived from static analysis, not verified on hardware.** |

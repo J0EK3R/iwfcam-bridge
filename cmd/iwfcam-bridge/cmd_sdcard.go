@@ -84,7 +84,7 @@ func printSDStatus(w io.Writer, s sdStatus) {
 // cmdSDCard dispatches "sdcard <status|list|format|config>".
 func cmdSDCard(ctx context.Context, args []string, lookup func(string) (string, bool), stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "iwfcam-bridge sdcard: missing action (status, list, format, config)")
+		fmt.Fprintln(stderr, "iwfcam-bridge sdcard: missing action (status, list, format, config, download, thumb, play)")
 		return exitConfig
 	}
 	switch args[0] {
@@ -96,8 +96,10 @@ func cmdSDCard(ctx context.Context, args []string, lookup func(string) (string, 
 		return sdFormatCmd(ctx, args[1:], lookup, stdout, stderr)
 	case "config":
 		return sdConfigCmd(ctx, args[1:], lookup, stdout, stderr)
+	case "download", "thumb", "play":
+		return sdCaptureCmd(ctx, args[0], args[1:], lookup, stdout, stderr)
 	}
-	fmt.Fprintf(stderr, "iwfcam-bridge sdcard: unknown action %q (status, list, format, config)\n", args[0])
+	fmt.Fprintf(stderr, "iwfcam-bridge sdcard: unknown action %q (status, list, format, config, download, thumb, play)\n", args[0])
 	return exitConfig
 }
 

@@ -7,6 +7,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -19,11 +21,15 @@ import (
 // the fake are inserted after the action word.
 func subcli(t *testing.T, cam *fakecam.Cam, args ...string) (int, string, string) {
 	t.Helper()
-	full := append([]string(nil), args[:min(len(args), 2)]...)
+	lead := min(len(args), 2)
+	if len(args) > 2 && !strings.HasPrefix(args[2], "-") { // "sdcard download <name>": the name stays first
+		lead = 3
+	}
+	full := append([]string(nil), args[:lead]...)
 	full = append(full, "--search-port", strconv.Itoa(cam.SearchPort()), "--info-port", strconv.Itoa(cam.InfoPort()),
 		"--broadcast", "127.0.0.1", "--search-timeout", "2s")
-	if len(args) > 2 {
-		full = append(full, args[2:]...)
+	if len(args) > lead {
+		full = append(full, args[lead:]...)
 	}
 	var out, errb bytes.Buffer
 	code := run(context.Background(), full, env(map[string]string{"IWFCAM_PASSWORD": "8888"}), &out, &errb)
@@ -304,5 +310,51 @@ func TestIREnableDisableKeepTheMask(t *testing.T) {
 	}
 	if code, _, _ := subcli(t, cam, "ir", "enable", "--ip", "127.0.0.1", "--on", "10:00"); code != exitConfig {
 		t.Errorf("enable with --on: code %d", code)
+	}
+}
+
+func TestSDCaptureCommandsDumpRawDatagrams(t *testing.T) {
+	cam := newFake(t, fakecam.Config{})
+	const name = "2026-12-09_08-26-15.avi"
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"download", name}, "sub=7"},
+		{[]string{"thumb", name}, "sub=8"},
+		{[]string{"play", name}, "sub=5"},
+		{[]string{"play", name, "--op", "pause", "--arg", "1"}, ""},
+	} {
+		dump := filepath.Join(t.TempDir(), "raw.bin")
+		args := append([]string{"sdcard", tc.args[0], tc.args[1]}, "--ip", "127.0.0.1", "--seconds", "0.7", "--dump-raw", dump)
+		args = append(args, tc.args[2:]...)
+		code, out, errs := subcli(t, cam, args...)
+		if tc.want == "" { // a control op without frames: nothing arrives, exit 1
+			if code != exitRuntime {
+				t.Errorf("%v: code %d", tc.args, code)
+			}
+			continue
+		}
+		raw, _ := os.ReadFile(dump)
+		if code != 0 || !strings.Contains(out, tc.want) || len(raw) < 100 || string(raw[:4]) != "2TEG" {
+			t.Errorf("%v: code %d out %q err %q dump %d bytes", tc.args, code, out, errs, len(raw))
+		}
+	}
+	// The delete op and bad names never reach the camera; an unlisted name is refused.
+	before := len(cam.Received())
+	for _, args := range [][]string{
+		{"sdcard", "play", name, "--op", "delete"},
+		{"sdcard", "download", "../etc/passwd"},
+		{"sdcard", "download", "2026-01-01_00-00-00.avi"},
+		{"sdcard", "thumb"},
+	} {
+		if code, _, _ := subcli(t, cam, append(args, "--ip", "127.0.0.1")...); code != exitConfig {
+			t.Errorf("%v: code %d", args, code)
+		}
+	}
+	for _, c := range cam.Received()[before:] {
+		if c.Class == 0x0f && (c.Sub == 3 || c.Sub == 6 || c.Sub == 8) {
+			t.Errorf("a refused capture command reached the camera: %+v", c)
+		}
 	}
 }

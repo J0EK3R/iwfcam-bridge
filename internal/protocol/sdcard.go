@@ -3,9 +3,11 @@
 // (sub 2) and the card format (sub 4).
 //
 // Safety rule of this file: the only subs that can ever be built are 0 (read),
-// 2 (list), 1 (write settings, exactly 120 bytes) and 4 (format, empty payload
-// AND an explicit confirmation flag). Sub 3 (playback / delete), 6 (download)
-// and 8 (thumbnail) are NOT constructible; buildGuarded refuses them. The
+// 2 (list), 1 (write settings, exactly 120 bytes), 4 (format, empty payload AND an
+// explicit confirmation flag) and the capture reads 3 (playback control, only the
+// ops 3..7 - op 2 is the delete operation and is NEVER buildable), 6 (download
+// request) and 8 (thumbnail request). The capture reads do not write to the card
+// but their reply formats are unverified (sdcapture.go). The
 // write of sub 1 is derived from static analysis only and has not been verified
 // on real hardware; it is therefore always a read-modify-write of the struct the
 // camera just reported (see Conn.SetSDConfig), never a struct built from scratch.
@@ -29,7 +31,10 @@ const (
 	subSDRead       = 0 // read config + status
 	subSDWrite      = 1 // write record settings
 	subSDList       = 2 // list recordings
+	subSDPlayCtrl   = 3 // playback control (first u32 of the payload is the op)
 	subSDFormat     = 4 // format the card
+	subSDDownload   = 6 // download request
+	subSDThumb      = 8 // thumbnail request
 	sdConfigLen     = 120
 	sdFileHeaderLen = 12
 	sdFileEntryLen  = 108
@@ -325,8 +330,9 @@ const formatResendGap = 100 * time.Millisecond
 // buildGuarded is the single gate for every record of the classes that can
 // change the camera beyond the plain settings writes (0x0f and the IR schedule
 // 0x13/2). It builds only: 0x0f/0 and 0x0f/2 (empty reads), 0x0f/1 (exactly 120
-// bytes), 0x0f/4 (empty AND confirmed) and 0x13/2 (exactly 40 bytes). Everything
-// else, including 0x0f/3 (delete), 0x0f/6 and 0x0f/8, yields ErrNotAllowed.
+// bytes), 0x0f/4 (empty AND confirmed), 0x0f/3 (120 bytes, op 3..7 only), 0x0f/6
+// (104 bytes), 0x0f/8 (4 bytes) and 0x13/2 (exactly 40 bytes). Everything else,
+// in particular the delete op 2 of 0x0f/3, yields ErrNotAllowed.
 func buildGuarded(session, class, sub uint32, payload []byte, confirmErase bool) ([]byte, error) {
 	allowed := false
 	switch {
@@ -339,6 +345,14 @@ func buildGuarded(session, class, sub uint32, payload []byte, confirmErase bool)
 			return nil, fmt.Errorf("%w: formatting needs an explicit confirmation", ErrNotConfirmed)
 		}
 		allowed = len(payload) == 0
+	case class == classSD && sub == subSDPlayCtrl:
+		// 120 bytes; op 3 play, 4 goto, 5 stop, 6 pause, 7 speed. Op 2 (delete) and
+		// every other value are refused.
+		allowed = len(payload) == sdPlayLen && binary.LittleEndian.Uint32(payload) >= sdOpPlay && binary.LittleEndian.Uint32(payload) <= sdOpSpeed
+	case class == classSD && sub == subSDDownload:
+		allowed = len(payload) == sdDownloadLen
+	case class == classSD && sub == subSDThumb:
+		allowed = len(payload) == 4
 	case class == classSettings && sub == subIRSet:
 		allowed = len(payload) == irRecordLen
 	}

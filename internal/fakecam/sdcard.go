@@ -164,6 +164,8 @@ func (c *Cam) handleSDLocked(conn *net.UDPConn, dst netip.AddrPort, class, sub u
 		c.startListLocked(conn, dst)
 	case 4:
 		c.startFormatLocked(conn, dst)
+	case 3, 6, 8:
+		c.captureReplyLocked(conn, dst, sub, payload)
 	}
 	return true
 }
@@ -343,4 +345,56 @@ func (c *Cam) noteListAckLocked(id uint16) {
 	if c.sd.listIDs[id] {
 		c.sd.acked[id] = true
 	}
+}
+
+// captureReplyLocked answers the read-only capture requests with minimal made-up
+// replies (the real formats are not verified): download (sub 6) -> two sub 7
+// chunks, each a 0x6c byte header (name, offset, length) plus data; thumbnail
+// (sub 8) -> one sub 8 record carrying a small JPEG; playback play (sub 3, op 3)
+// -> three sub 5 records. Other playback ops are only acknowledged. An unknown
+// recording name gets no data.
+func (c *Cam) captureReplyLocked(conn *net.UDPConn, dst netip.AddrPort, sub uint32, p []byte) {
+	le := binary.LittleEndian
+	known := func(name string) bool {
+		for _, f := range c.sd.files {
+			if f.Name == name {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case sub == 6 && len(p) == 104:
+		name := string(p[:indexNUL(p[:0x64])])
+		if !known(name) {
+			return
+		}
+		for i := 0; i < 2; i++ {
+			chunk := make([]byte, 0x6c+500)
+			copy(chunk, name)
+			le.PutUint32(chunk[0x64:], uint32(i*500))
+			le.PutUint32(chunk[0x68:], 500)
+			c.sendControlLocked(conn, dst, typeControl, 0x0f, 7, chunk)
+		}
+	case sub == 8 && len(p) == 4:
+		if int(le.Uint32(p)>>16) < len(c.sd.files) {
+			c.sendControlLocked(conn, dst, typeControl, 0x0f, 8, TestJPEG(1))
+		}
+	case sub == 3 && len(p) == 120:
+		if le.Uint32(p) == 3 && known(string(p[0x0c:0x0c+indexNUL(p[0x0c:0x30])])) {
+			for i := 0; i < 3; i++ {
+				c.sendControlLocked(conn, dst, typeControl, 0x0f, 5, make([]byte, 200))
+			}
+		}
+	}
+}
+
+// indexNUL returns the index of the first NUL byte (or the length).
+func indexNUL(b []byte) int {
+	for i, c := range b {
+		if c == 0 {
+			return i
+		}
+	}
+	return len(b)
 }

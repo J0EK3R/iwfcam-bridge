@@ -94,6 +94,15 @@ from a real camera: `0x001FFFFF 0x00000000 0xFFFFE000` = on 19:15, off 05:15.
   built.
 - The sleep command stays blocked.
 
+## Capture commands (download, thumbnail, playback)
+
+`sdcard download <name>`, `sdcard thumb <name>` and `sdcard play <name> [--op play|goto|stop|pause|speed] [--arg N]`
+are read-only towards the card. Their reply formats are **not verified**, so they do not decode anything: with
+`--dump-raw FILE` (the file must not exist) every received datagram is written unchanged (reliable frames not
+reassembled), and a summary of the record kinds seen is printed. Every type 3 frame is acknowledged so the camera keeps
+sending. `--seconds N` sets the capture time. The recording name is checked against a fresh list first. The delete
+operation of the playback command cannot be built. Exit 1 means the camera delivered nothing.
+
 ## Validation script for the unverified writes
 
 Run it against a spare or test camera and report the results (accepted values, any camera reaction):

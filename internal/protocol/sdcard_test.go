@@ -202,6 +202,7 @@ func TestGuardedGateEnumeration(t *testing.T) {
 	}
 	want := map[[2]uint32][]int{
 		{0x0f, 0}: {0}, {0x0f, 2}: {0}, {0x0f, 4}: {0}, {0x0f, 1}: {120}, {0x13, 2}: {40},
+		{0x0f, 6}: {104}, {0x0f, 8}: {4},
 	}
 	if len(built) != len(want) {
 		t.Fatalf("buildable = %v, want %v", built, want)
@@ -215,6 +216,23 @@ func TestGuardedGateEnumeration(t *testing.T) {
 		if _, err := buildGuarded(1, classSD, sub, make([]byte, 120), true); !errors.Is(err, ErrNotAllowed) {
 			t.Errorf("0x0f/%d built", sub)
 		}
+	}
+	// 0x0f/3 builds for the playback ops 3..7 only; op 2 (delete) and every other value never.
+	for op := uint32(0); op < 40; op++ {
+		p := make([]byte, 120)
+		p[0] = byte(op)
+		_, err := buildGuarded(1, classSD, subSDPlayCtrl, p, true)
+		if want := op >= 3 && op <= 7; (err == nil) != want {
+			t.Errorf("0x0f/3 op %d: built=%v, want %v", op, err == nil, want)
+		}
+	}
+	p := make([]byte, 120)
+	p[0], p[1] = 3, 1 // a huge op value whose low byte looks like play
+	if _, err := buildGuarded(1, classSD, subSDPlayCtrl, p, true); err == nil {
+		t.Error("op 0x103 built")
+	}
+	if _, err := BuildSDPlay(1, PlayOp(2), 0, "a.avi"); err == nil {
+		t.Error("delete op built through BuildSDPlay")
 	}
 	// The sleep command and the settings allow-list are unchanged.
 	if IsAllowedWrite(0x22, 5, nil) || IsAllowedWrite(classSD, 1, make([]byte, 120)) || IsAllowedWrite(classSD, 4, nil) {

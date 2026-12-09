@@ -15,6 +15,7 @@ import (
 	"net/netip"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -81,6 +82,9 @@ type Conn struct {
 	// opMu serialises the multi-step operations (settings read-modify-write,
 	// format), so two of them never interleave their read and write.
 	opMu sync.Mutex
+
+	// cap is the optional raw capture (EnableCapture); nil = off.
+	cap atomic.Pointer[capture]
 
 	done      chan struct{}
 	wg        sync.WaitGroup
@@ -153,7 +157,15 @@ func (c *Conn) readLoop() {
 		if src.Addr().Unmap() != c.s.cam.Addr() {
 			continue
 		}
-		for _, r := range SplitRecords(buf[:n]) {
+		recs := SplitRecords(buf[:n])
+		if cp := c.cap.Load(); cp != nil {
+			for _, id := range cp.note(buf[:n], recs) {
+				for _, ack := range BuildAck(c.s.id, &c.acks, []uint16{id}) {
+					_ = c.s.send(ack)
+				}
+			}
+		}
+		for _, r := range recs {
 			switch r.Type {
 			case RecordControl, RecordControlResponse:
 				if rec, ok := parseControlRecord(r); ok {
@@ -171,6 +183,15 @@ func (c *Conn) readLoop() {
 // completes. Other type 3 records are ignored.
 func (c *Conn) handleReliable(rec []byte) {
 	if !isReliableControl(rec) {
+		return
+	}
+	if c.cap.Load() != nil {
+		// Capture mode already acknowledged every type 3 frame in readLoop.
+		if dg := c.reliable.Add(rec, time.Now()); dg != nil {
+			if cr, ok := parseControlDatagram(dg); ok {
+				c.add(cr)
+			}
+		}
 		return
 	}
 	for _, ack := range BuildAck(c.s.id, &c.acks, []uint16{reliableAckID(rec)}) {
