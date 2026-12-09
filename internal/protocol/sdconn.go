@@ -25,6 +25,27 @@ const (
 	verifySettle      = 300 * time.Millisecond  // pause before the second read-back
 )
 
+// ErrListIncomplete is returned when the recordings list arrived only partly; the
+// partial list is returned with it.
+var ErrListIncomplete = errors.New("recordings list incomplete")
+
+// listPoll is how often ListSDFiles looks at the received packs.
+const listPoll = 100 * time.Millisecond
+
+// listPayloads returns the payloads of all list records (with data) after mark.
+func (c *Conn) listPayloads(mark int) [][]byte {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	first := c.total - len(c.recs)
+	var out [][]byte
+	for i := max(mark, first); i < c.total; i++ {
+		if r := c.recs[i-first]; ReadSDFiles.accepts(r) {
+			out = append(out, r.Payload)
+		}
+	}
+	return out
+}
+
 // ErrFormatNotVerified is returned when the card did not report Free == Size
 // within the polling time after a format.
 var ErrFormatNotVerified = errors.New("format not confirmed: the card did not report all space free")
@@ -58,22 +79,36 @@ func (c *Conn) ListSDFiles(ctx context.Context, wait time.Duration) (SDFileList,
 	}
 	mark := c.Mark()
 	deadline := time.Now().Add(wait)
-	for {
-		if err := c.s.send(req); err != nil {
+	var partial SDFileList
+	for nextSend := time.Now(); ; {
+		if !time.Now().Before(nextSend) {
+			if err := c.s.send(req); err != nil {
+				return SDFileList{}, err
+			}
+			nextSend = time.Now().Add(listResendEvery)
+		}
+		// Wait a short step, then look at everything that arrived: the list is
+		// complete only when all announced entries are there (long lists come in
+		// several packs, and every pack is re-sent until acknowledged).
+		if _, _, err := c.await(ctx, mark, func(ControlRecord) bool { return false }, min(listPoll, max(time.Until(deadline), 0))); err != nil {
 			return SDFileList{}, err
 		}
-		slice := min(listResendEvery, max(time.Until(deadline), 0))
-		rec, ok, err := c.await(ctx, mark, ReadSDFiles.accepts, slice)
-		if err != nil {
-			return SDFileList{}, err
-		}
-		if ok {
-			files, declared, perr := ParseSDFiles(rec.Payload)
-			return SDFileList{Files: files, Declared: declared}, perr
+		if payloads := c.listPayloads(mark); len(payloads) > 0 {
+			files, declared, perr := MergeSDFiles(payloads)
+			if perr != nil {
+				return SDFileList{}, perr
+			}
+			partial = SDFileList{Files: files, Declared: declared}
+			if len(files) >= declared {
+				return partial, nil
+			}
 		}
 		if !time.Now().Before(deadline) {
 			break
 		}
+	}
+	if len(partial.Files) > 0 || partial.Declared > 0 {
+		return partial, fmt.Errorf("%w: only %d of %d entries arrived", ErrListIncomplete, len(partial.Files), partial.Declared)
 	}
 	// Only the empty acknowledgement seen: that is an empty list only when the card
 	// really holds nothing. On a card with used space a lost list must not look like

@@ -66,7 +66,11 @@ entry:          +0x00 name (NUL terminated, YYYY-MM-DD_HH-MM-SS.avi) | +0x48 ind
                 +0x60 u32 start | +0x64 u32 end | +0x68 u32 size in bytes
 ```
 
-The entry count is recomputed from the payload length when the header disagrees. Start and end are the camera's
+A long list arrives in several packs (separate datagrams, each re-sent until acknowledged) and a pack may itself span
+several reliable frames. The bridge keeps collecting: the announced count is the one of the first header, packs are
+merged by recording name (repeats are ignored) and the list is returned only when all announced entries are there. If
+the time runs out first, the result is an error ("recordings list incomplete: only N of M entries arrived"), never a
+silently short list. The entry count of one datagram is recomputed from its payload length when the header disagrees. Start and end are the camera's
 **local wall clock** as seconds since 1970, without a time zone; the bridge prints them as naive local ISO strings
 (`2026-12-09T08:20:14`) and never converts them. Files are AVI. A card that was just formatted lists nothing until the
 first clip is closed. A camera that answers a list request only with the empty acknowledgement is reported as an empty

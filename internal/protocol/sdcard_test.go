@@ -259,3 +259,32 @@ func TestReadKindsNeedPayload(t *testing.T) {
 		t.Error("name")
 	}
 }
+
+// TestMergeSDFilesPacks: a 21 entry list that arrives as three packs (header + 9, bare 9,
+// header + 3 + pad) in any order, with repeated packs, is merged to all 21 entries.
+func TestMergeSDFilesPacks(t *testing.T) {
+	p1, p2, p3 := mustHex(t, vecListPack1), mustHex(t, vecListPack2), mustHex(t, vecListPack3)
+	for name, in := range map[string][][]byte{
+		"in order":           {p1, p2, p3},
+		"reversed":           {p3, p2, p1},
+		"continuation first": {p2, p1, p3},
+		"repeats":            {p1, p1, p2, p3, p2, p3, p1},
+	} {
+		files, declared, err := MergeSDFiles(in)
+		if err != nil || declared != 21 || len(files) != 21 {
+			t.Fatalf("%s: %v declared %d files %d", name, err, declared, len(files))
+		}
+		for i := 1; i < len(files); i++ {
+			if files[i].Start <= files[i-1].Start {
+				t.Fatalf("%s: not sorted at %d", name, i)
+			}
+		}
+	}
+	files, declared, _ := MergeSDFiles([][]byte{p1, p3}) // the middle pack is missing
+	if declared != 21 || len(files) != 12 {
+		t.Errorf("missing pack: declared %d files %d", declared, len(files))
+	}
+	if _, _, err := MergeSDFiles([][]byte{p2[:50]}); err == nil {
+		t.Error("garbage accepted")
+	}
+}

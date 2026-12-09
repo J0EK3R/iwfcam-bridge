@@ -6,6 +6,7 @@ package protocol_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -238,3 +239,43 @@ func TestSetIRScheduleNoAck(t *testing.T) {
 
 func ptrBool(v bool) *bool    { return &v }
 func ptrU32(v uint32) *uint32 { return &v }
+
+// sdFilesN makes n recordings of 180 s each.
+func sdFilesN(n int) []fakecam.SDFile {
+	files := make([]fakecam.SDFile, n)
+	for i := range files {
+		start := uint32(1796804414 + 181*i)
+		files[i] = fakecam.SDFile{Name: fmt.Sprintf("2026-12-09_08-%02d-%02d.avi", i, i), Start: start, End: start + 180, Size: uint32(1000 + i)}
+	}
+	return files
+}
+
+// TestListSDFilesManyEntriesInPacks: 21 recordings split into packs of 9 entries (with and
+// without a header on the later packs), small reliable fragments, duplicates and a lost
+// fragment: all 21 come back.
+func TestListSDFilesManyEntriesInPacks(t *testing.T) {
+	for name, cfg := range map[string]fakecam.Config{
+		"packs with header":    {SDPackEntries: 9},
+		"packs without header": {SDPackEntries: 9, SDPackRaw: true},
+		"small fragments dup":  {SDPackEntries: 9, SDFragmentBytes: 300, SDDupFragments: true},
+		"lost fragment":        {SDPackEntries: 9, SDDropFirstFragment: true},
+		"one datagram":         {SDFragmentBytes: 400},
+	} {
+		cfg.SDFiles = sdFilesN(21)
+		_, c := sdCam(t, cfg)
+		list, err := c.ListSDFiles(context.Background(), 5*time.Second)
+		if err != nil || len(list.Files) != 21 || list.Declared != 21 {
+			t.Errorf("%s: %v files %d declared %d", name, err, len(list.Files), list.Declared)
+		}
+	}
+}
+
+// TestListSDFilesPartialIsAnError: only the first pack arrives: an error that says so, with the
+// partial list, never silently 9 of 21.
+func TestListSDFilesPartialIsAnError(t *testing.T) {
+	_, c := sdCam(t, fakecam.Config{SDFiles: sdFilesN(21), SDPackEntries: 9, SDOnlyFirstPack: true})
+	list, err := c.ListSDFiles(context.Background(), 1200*time.Millisecond)
+	if !errors.Is(err, protocol.ErrListIncomplete) || len(list.Files) != 9 || list.Declared != 21 {
+		t.Errorf("err %v files %d declared %d", err, len(list.Files), list.Declared)
+	}
+}

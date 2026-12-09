@@ -63,6 +63,9 @@ type Config struct {
 	SDDupFragments      bool          // send every list frame twice with the same packet id
 	SDDropFirstFragment bool          // lose the last fragment of the first list transmission
 	SDFormatDelay       time.Duration // time until a format wipes the card
+	SDPackEntries       int           // split the list into packs (datagrams) of this many entries; 0 = one datagram
+	SDOnlyFirstPack     bool          // send only the first pack (a list that arrives partly)
+	SDPackRaw           bool          // packs after the first carry bare entries without the 12 byte header
 	SDListNoData        bool          // answer a list request only with the empty acknowledgement
 }
 
