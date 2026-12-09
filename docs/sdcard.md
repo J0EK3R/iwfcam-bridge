@@ -43,7 +43,7 @@ All SD functions use control class `0x0f`; the sub command selects the operation
 | 0x15 | u8 | overwrite oldest recordings when full (setting) |
 | 0x16 | u8 x2 | tag bytes |
 | 0x18 | u32 | player status |
-| 0x1c | 7 x 3 u32 | record time-slot schedule (echoed unchanged) |
+| 0x1c | 7 x 3 u32 | record time-slot schedule: per day a 96 slot mask of 15 minutes (the same coding as the night-vision schedule); all `0xFFFFFFFF` = record all day. `sdcard config --rec-start/--rec-end` sets the same window on all 7 days (**derived from static analysis, not verified on hardware**) |
 | 0x70 | i32 | card capacity in **MiB** (binary megabytes); 0 = no card |
 | 0x74 | i32 | free space in MiB |
 
@@ -116,6 +116,11 @@ offered (`sdcard thumb` only records what arrives). `sdcard play <name> [--op pl
 [--seconds N] [--dump-raw FILE]` records the playback replies for analysis; the delete operation cannot be built. Exit 1
 means the camera delivered nothing.
 
+## Reboot
+
+`iwfcam-bridge reboot --ip CAMERA` sends control class 0x50 (sub 0, empty) twice, 200 ms apart; there is no reply. The
+camera restarts and its UDP session port changes, so search again before the next command.
+
 ## Validation script for the unverified writes
 
 Run it against a spare or test camera and report the results (accepted values, any camera reaction):
@@ -127,6 +132,7 @@ iwfcam-bridge sdcard config --ip CAMERA --record-audio off      # then check sta
 iwfcam-bridge sdcard config --ip CAMERA --record-audio on
 iwfcam-bridge sdcard config --ip CAMERA --loop off              # and back on
 iwfcam-bridge sdcard config --ip CAMERA --rec-mode event        # and back to the old mode
+iwfcam-bridge sdcard config --ip CAMERA --rec-start 19:00 --rec-end 07:00   # then status: rec window; restore the old window
 iwfcam-bridge ir show --ip CAMERA
 iwfcam-bridge ir set --ip CAMERA --on 19:15 --off 05:15         # no-op write: same times as shown
 iwfcam-bridge ir set --ip CAMERA --on 20:00 --off 06:00         # change, then restore the old times

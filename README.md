@@ -12,6 +12,7 @@ The camera can stay blocked from the internet.
 - `ota`: trigger a firmware OTA. **Prototype, verified against a simulator only - read [docs/ota.md](docs/ota.md) before using it against real hardware.**
 - `fw`: show the installed vs the latest official firmware and install or restore stock firmware. **Simulator-verified only, see [docs/firmware-update.md](docs/firmware-update.md).**
 - `sdcard` and `ir`: SD card status, recordings list, guarded format, record settings and the night-vision schedule. **The two write commands are derived from static analysis, not verified on hardware - see [docs/sdcard.md](docs/sdcard.md).**
+- `reboot`: restart the camera (`iwfcam-bridge reboot --ip ...`, see [docs/cli.md](docs/cli.md)).
 - Finds the camera again after it restarts (its UDP port changes), reconnects automatically.
 - Single static binary for linux/amd64, linux/arm64, linux/arm (armv7), windows/amd64 and android/arm64, no ffmpeg needed.
 - H.264 cameras are not supported yet.

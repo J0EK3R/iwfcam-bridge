@@ -11,6 +11,7 @@
 | `ota` | `iwfcam-bridge ota --ip <camera> --file <path>` | Trigger a firmware OTA. **Simulation only, see [ota.md](ota.md) - verified against the fakecam simulator, unvalidated on real hardware.** |
 | `fw` | `iwfcam-bridge fw check\|fetch\|update\|restore --ip <camera>` | Installed vs latest official firmware; install or restore stock firmware. **Simulation only, see [firmware-update.md](firmware-update.md).** |
 | `sdcard` | `iwfcam-bridge sdcard status\|list\|format\|config --ip <camera>` | SD card status, recordings, guarded format, record settings. See [sdcard.md](sdcard.md). |
+| `reboot` | `iwfcam-bridge reboot --ip <camera>` | Restarts the camera (control class 0x50, sent twice). It comes back with another session port, so search again before the next command. |
 | `ir` | `iwfcam-bridge ir show\|set --ip <camera>` | Night-vision (IR LED) schedule. See [sdcard.md](sdcard.md). |
 
 A first argument that is not a flag and not one of these words is an error (exit code 2). Results go to stdout,
@@ -166,7 +167,7 @@ All actions take the common options and `--json` (one JSON object) and `--timeou
 | `sdcard status` | Card present, total / free / used in **MiB**, recording state, record mode (`off`, `event`, `schedule`), resolution, clip length in minutes, record audio, loop. |
 | `sdcard list` | Recordings: name, start, end (camera local time, no time zone), duration, size in bytes. Default timeout 8 s. |
 | `sdcard format --confirm-erase [--yes]` | **ERASES the card.** Without `--confirm-erase` nothing is sent (exit 2). Asks to type `ERASE` unless `--yes`. Refuses without a card. Exit 3 if the card does not report all space free within `--timeout` (15 s). |
-| `sdcard config [--rec-mode off\|event\|schedule] [--record-audio on\|off] [--loop on\|off] [--clip-minutes 1..30] [--no-verify]` | Change record settings (at least one flag). Read-modify-write with read-back. **Derived from static analysis, not verified on hardware.** |
+| `sdcard config [--rec-mode off\|event\|schedule] [--record-audio on\|off] [--loop on\|off] [--clip-minutes 1..30] [--rec-start HH:MM --rec-end HH:MM] [--no-verify]` | Change record settings (at least one flag). `--rec-start/--rec-end` set the record schedule window, the same on all 7 days (15 minute grid, `00:00`-`00:00` = the whole day = continuous recording); `status` shows it as `rec window`. The mode `schedule` records only inside this window. Read-modify-write with read-back. **Derived from static analysis, not verified on hardware.** |
 | `sdcard download <name> [--out FILE] [--force]` | Saves a recording (chunked download, size and AVI header checked, atomic rename), see [sdcard.md](sdcard.md). |
 | `sdcard thumb\|play <name> [--dump-raw FILE] [--seconds N]` | Read-only raw capture of the thumbnail and playback replies, see [sdcard.md](sdcard.md). |
 | `ir show` | The schedule: `19:15-05:15` or `off`, mode, the three slot words. |

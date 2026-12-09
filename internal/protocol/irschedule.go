@@ -201,3 +201,38 @@ func (ch IRChange) target(cur IRSchedule) (uint32, [3]uint32, error) {
 	words, err := EncodeIRWindow(ch.OnMin, ch.OffMin)
 	return IRModeActive, words, err
 }
+
+// EncodeRecWindow builds the record schedule of ONE day from a window: like
+// EncodeIRWindow, except that 00:00 to 00:00 means the whole day (continuous
+// recording, every slot set). Any other equal pair is refused.
+func EncodeRecWindow(onMin, offMin int) ([3]uint32, error) {
+	if onMin == 0 && offMin == 0 {
+		return [3]uint32{0xffffffff, 0xffffffff, 0xffffffff}, nil
+	}
+	return EncodeIRWindow(onMin, offMin)
+}
+
+// RecScheduleAllDays returns the schedule block with the same day mask on all 7 days.
+func RecScheduleAllDays(day [3]uint32) [7][3]uint32 {
+	var s [7][3]uint32
+	for d := range s {
+		s[d] = day
+	}
+	return s
+}
+
+// RecWindow decodes the record schedule: when all 7 days are equal and form a single
+// window it returns it (the whole day is 00:00-00:00); ok is false for a schedule
+// that differs between days or is not one window.
+func RecWindow(s [7][3]uint32) (w IRWindow, ok bool) {
+	for d := 1; d < 7; d++ {
+		if s[d] != s[0] {
+			return IRWindow{}, false
+		}
+	}
+	ws := DecodeIRWindows(s[0])
+	if len(ws) != 1 {
+		return IRWindow{}, false
+	}
+	return ws[0], true
+}

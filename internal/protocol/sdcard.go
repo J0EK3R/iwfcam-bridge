@@ -29,6 +29,8 @@ import (
 // Class 0x0f sub commands.
 const (
 	classSD         = 0x0f
+	classReboot     = 0x50 // device reboot (sub 0, empty payload)
+	subReboot       = 0
 	subSDRead       = 0 // read config + status
 	subSDWrite      = 1 // write record settings
 	subSDList       = 2 // list recordings
@@ -173,11 +175,14 @@ type SDMutation struct {
 	RecMode     *uint32
 	Voice, Loop *bool
 	ClipMinutes *uint32
+	// Schedule replaces the record time-slot schedule (7 days x 3 words). The write of
+	// this block is derived from static analysis and unverified on real hardware.
+	Schedule *[7][3]uint32
 }
 
 // Empty reports whether the mutation changes nothing.
 func (m SDMutation) Empty() bool {
-	return m.RecMode == nil && m.Voice == nil && m.Loop == nil && m.ClipMinutes == nil
+	return m.RecMode == nil && m.Voice == nil && m.Loop == nil && m.ClipMinutes == nil && m.Schedule == nil
 }
 
 // Validate checks the ranges before anything is sent: mode 0..2, clip 1..30.
@@ -196,13 +201,14 @@ func (m SDMutation) Matches(c SDConfig) bool {
 	return (m.RecMode == nil || *m.RecMode == c.RecMode) &&
 		(m.Voice == nil || *m.Voice == c.Voice) &&
 		(m.Loop == nil || *m.Loop == c.Loop) &&
-		(m.ClipMinutes == nil || *m.ClipMinutes == c.RecLong)
+		(m.ClipMinutes == nil || *m.ClipMinutes == c.RecLong) &&
+		(m.Schedule == nil || *m.Schedule == c.Schedule)
 }
 
 // WithChanges returns the 120 byte payload of a settings write: a copy of the
-// struct the camera reported with ONLY the four settings fields (mode 0x08,
-// clip 0x10, audio 0x14, loop 0x15) replaced. Status fields, the resolution
-// and the record time-slot schedule are echoed unchanged. A config whose size
+// struct the camera reported with ONLY the settings fields named by the mutation
+// (mode 0x08, clip 0x10, audio 0x14, loop 0x15 and the schedule block 0x1c..0x6f)
+// replaced. Status fields and the resolution are echoed unchanged. A config whose size
 // is a negative sentinel is refused: the camera is not in a plain state.
 func (c SDConfig) WithChanges(m SDMutation) ([]byte, error) {
 	if err := m.Validate(); err != nil {
@@ -223,6 +229,13 @@ func (c SDConfig) WithChanges(m SDMutation) ([]byte, error) {
 	}
 	if m.Loop != nil {
 		out[sdOffLoop] = boolByte(*m.Loop)
+	}
+	if m.Schedule != nil {
+		for d := 0; d < 7; d++ {
+			for w := 0; w < 3; w++ {
+				binary.LittleEndian.PutUint32(out[sdOffSchedule+12*d+4*w:], m.Schedule[d][w])
+			}
+		}
 	}
 	return out, nil
 }
@@ -374,7 +387,7 @@ const formatResendGap = 100 * time.Millisecond
 
 // buildGuarded is the single gate for every record of the classes that can
 // change the camera beyond the plain settings writes (0x0f and the IR schedule
-// 0x13/2). It builds only: 0x0f/0 and 0x0f/2 (empty reads), 0x0f/1 (exactly 120
+// 0x13/2). It builds only: 0x50/0 (reboot, empty), 0x0f/0 and 0x0f/2 (empty reads), 0x0f/1 (exactly 120
 // bytes), 0x0f/4 (empty AND confirmed), 0x0f/3 (120 bytes, op 3..7 only), 0x0f/6
 // (104 bytes), 0x0f/8 (4 bytes) and 0x13/2 (exactly 40 bytes). Everything else,
 // in particular the delete op 2 of 0x0f/3, yields ErrNotAllowed.
@@ -398,6 +411,8 @@ func buildGuarded(session, class, sub uint32, payload []byte, confirmErase bool)
 		allowed = len(payload) == sdDownloadLen
 	case class == classSD && sub == subSDThumb:
 		allowed = len(payload) == 4
+	case class == classReboot && sub == subReboot:
+		allowed = len(payload) == 0
 	case class == classSettings && sub == subIRSet:
 		allowed = len(payload) == irRecordLen
 	}

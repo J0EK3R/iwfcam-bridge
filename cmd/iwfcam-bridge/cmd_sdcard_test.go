@@ -57,6 +57,7 @@ resolution:   640x480
 clip length:  3 min
 record audio: yes
 loop:         yes
+rec window:   00:00-00:00
 `
 	if code != 0 || out != want {
 		t.Errorf("code %d err %q out:\n%s", code, errs, out)
@@ -403,5 +404,48 @@ func TestSDDownloadFailsCleanly(t *testing.T) {
 				t.Errorf("%s: %s exists after a failed download", name, p)
 			}
 		}
+	}
+}
+
+func TestSDConfigRecWindowAndStatus(t *testing.T) {
+	cam := newFake(t, fakecam.Config{})
+	code, out, errs := subcli(t, cam, "sdcard", "config", "--ip", "127.0.0.1", "--rec-start", "19:00", "--rec-end", "07:00", "--json")
+	var got sdConfigOut
+	if err := json.Unmarshal([]byte(out), &got); err != nil || code != 0 || got.Confirmed == nil || !*got.Confirmed || got.Observed.RecWindow != "19:00-07:00" {
+		t.Fatalf("code %d %v %q %q", code, err, out, errs)
+	}
+	st := cam.SDState()
+	if st.Schedule[0] != st.Schedule[18] || st.Schedule[2] != st.Schedule[20] {
+		t.Errorf("not the same on all days: %x", st.Schedule)
+	}
+	_, text, _ := subcli(t, cam, "sdcard", "status", "--ip", "127.0.0.1")
+	if !strings.Contains(text, "rec window:   19:00-07:00") {
+		t.Errorf("status:\n%s", text)
+	}
+	if code, _, _ := subcli(t, cam, "sdcard", "config", "--ip", "127.0.0.1", "--rec-start", "00:00", "--rec-end", "00:00"); code != 0 {
+		t.Errorf("all day: code %d", code)
+	}
+	if _, text, _ = subcli(t, cam, "sdcard", "status", "--ip", "127.0.0.1"); !strings.Contains(text, "rec window:   00:00-00:00") {
+		t.Errorf("status:\n%s", text)
+	}
+	before := len(cam.Received())
+	for _, args := range [][]string{{"--rec-start", "19:00"}, {"--rec-start", "19:10", "--rec-end", "07:00"}, {"--rec-start", "08:00", "--rec-end", "08:00"}, {"--rec-start", "x", "--rec-end", "07:00"}} {
+		if code, _, _ := subcli(t, cam, append([]string{"sdcard", "config", "--ip", "127.0.0.1"}, args...)...); code != exitConfig {
+			t.Errorf("%v: code %d", args, code)
+		}
+	}
+	if len(cam.Received()) != before {
+		t.Error("invalid input reached the camera")
+	}
+}
+
+func TestRebootCommand(t *testing.T) {
+	cam := newFake(t, fakecam.Config{})
+	code, out, errs := subcli(t, cam, "reboot", "--ip", "127.0.0.1")
+	if code != 0 || !strings.Contains(out, "reboot command sent") {
+		t.Fatalf("code %d %q %q", code, out, errs)
+	}
+	if n := sdSent(cam, 0x50, 0); n != 2 {
+		t.Errorf("%d reboot records, want 2", n)
 	}
 }

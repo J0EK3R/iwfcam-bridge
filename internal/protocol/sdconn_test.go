@@ -335,3 +335,21 @@ func TestDownloadSDFileErrors(t *testing.T) {
 		t.Error("bad name accepted")
 	}
 }
+
+func TestSetSDConfigScheduleAllDaysAndReboot(t *testing.T) {
+	cam, c := sdCam(t, fakecam.Config{})
+	day, _ := protocol.EncodeRecWindow(19*60, 7*60)
+	sched := protocol.RecScheduleAllDays(day)
+	got, err := c.SetSDConfig(context.Background(), protocol.SDMutation{Schedule: &sched}, 2*time.Second)
+	if err != nil || got.Schedule != sched {
+		t.Fatalf("%v %+v", err, got.Schedule)
+	}
+	st := cam.SDState()
+	if st.Schedule[0] != day[0] || st.Schedule[20] != day[2] || st.RecMode != 2 || !st.Voice {
+		t.Errorf("camera %+v", st)
+	}
+	if err := c.Reboot(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "two reboot records", func() bool { return sdCount(cam, 0x50, 0) == 2 })
+}

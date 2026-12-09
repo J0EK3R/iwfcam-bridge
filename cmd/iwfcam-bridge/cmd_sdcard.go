@@ -43,6 +43,9 @@ type sdStatus struct {
 	ClipMinutes   uint32 `json:"clip_minutes"`
 	RecordAudio   bool   `json:"record_audio"`
 	LoopRecording bool   `json:"loop_recording"`
+	// RecWindow is the record schedule window when all 7 days are the same single window
+	// ("00:00-00:00" = the whole day, continuous), else "varies".
+	RecWindow string `json:"rec_window"`
 }
 
 // recModeNames maps the camera's mode numbers to the CLI words.
@@ -62,7 +65,16 @@ func newSDStatus(c protocol.SDConfig) sdStatus {
 		CardPresent: c.CardPresent(), TotalMiB: c.TotalMiB(), FreeMiB: c.FreeMiB(), UsedMiB: c.UsedMiB(),
 		Recording: c.Recording(), RecMode: recModeName(c.RecMode), RecModeCode: c.RecMode,
 		Width: int(c.Width), Height: int(c.Height), ClipMinutes: c.RecLong, RecordAudio: c.Voice, LoopRecording: c.Loop,
+		RecWindow: recWindowText(c.Schedule),
 	}
+}
+
+// recWindowText renders the record schedule: "HH:MM-HH:MM" (00:00-00:00 = all day) or "varies".
+func recWindowText(s [7][3]uint32) string {
+	if w, ok := protocol.RecWindow(s); ok {
+		return w.Text()
+	}
+	return "varies"
 }
 
 // printSDStatus writes the aligned key: value report.
@@ -79,6 +91,7 @@ func printSDStatus(w io.Writer, s sdStatus) {
 	fmt.Fprintf(w, "clip length:  %d min\n", s.ClipMinutes)
 	fmt.Fprintf(w, "record audio: %s\n", yn(s.RecordAudio))
 	fmt.Fprintf(w, "loop:         %s\n", yn(s.LoopRecording))
+	fmt.Fprintf(w, "rec window:   %s\n", s.RecWindow)
 }
 
 // cmdSDCard dispatches "sdcard <status|list|format|config>".
@@ -304,7 +317,7 @@ func parseRecMode(s string) (uint32, error) {
 
 // buildSDMutation turns the flag values into a mutation plus a description of
 // what was requested. Empty strings are "not given".
-func buildSDMutation(mode, audio, loop string, clip *int) (protocol.SDMutation, map[string]any, error) {
+func buildSDMutation(mode, audio, loop string, clip *int, recStart, recEnd string) (protocol.SDMutation, map[string]any, error) {
 	var m protocol.SDMutation
 	req := map[string]any{}
 	if mode != "" {
@@ -334,8 +347,27 @@ func buildSDMutation(mode, audio, loop string, clip *int) (protocol.SDMutation, 
 		v := uint32(*clip)
 		m.ClipMinutes, req["clip_minutes"] = &v, *clip
 	}
+	if (recStart == "") != (recEnd == "") {
+		return m, nil, errors.New("--rec-start and --rec-end must be given together")
+	}
+	if recStart != "" {
+		on, err := parseClock(recStart)
+		if err != nil {
+			return m, nil, fmt.Errorf("--rec-start: %w", err)
+		}
+		off, err := parseClock(recEnd)
+		if err != nil {
+			return m, nil, fmt.Errorf("--rec-end: %w", err)
+		}
+		day, err := protocol.EncodeRecWindow(on, off) // 15 minute grid; 00:00-00:00 = all day
+		if err != nil {
+			return m, nil, err
+		}
+		sched := protocol.RecScheduleAllDays(day)
+		m.Schedule, req["rec_window"] = &sched, clock(on)+"-"+clock(off)
+	}
 	if m.Empty() {
-		return m, nil, errors.New("nothing to set: give at least one of --rec-mode, --record-audio, --loop, --clip-minutes")
+		return m, nil, errors.New("nothing to set: give at least one of --rec-mode, --record-audio, --loop, --clip-minutes, --rec-start/--rec-end")
 	}
 	if err := m.Validate(); err != nil {
 		return m, nil, err
@@ -345,7 +377,7 @@ func buildSDMutation(mode, audio, loop string, clip *int) (protocol.SDMutation, 
 
 // sdConfigCmd changes the record settings (read-modify-write).
 func sdConfigCmd(ctx context.Context, args []string, lookup func(string) (string, bool), stdout, stderr io.Writer) int {
-	var mode, audio, loop string
+	var mode, audio, loop, recStart, recEnd string
 	var clip int
 	var noVerify, asJSON bool
 	var timeout time.Duration
@@ -356,6 +388,8 @@ func sdConfigCmd(ctx context.Context, args []string, lookup func(string) (string
 		fs.StringVar(&audio, "record-audio", "", "record audio: on or off")
 		fs.StringVar(&loop, "loop", "", "overwrite the oldest recordings when full: on or off")
 		fs.IntVar(&clip, "clip-minutes", 0, fmt.Sprintf("clip length in minutes (%d..%d)", protocol.MinClipMinutes, protocol.MaxClipMinutes))
+		fs.StringVar(&recStart, "rec-start", "", "record schedule start HH:MM, the same for all 7 days (15 minute grid; with --rec-end 00:00 = all day)")
+		fs.StringVar(&recEnd, "rec-end", "", "record schedule end HH:MM (earlier than the start = next morning)")
 		fs.BoolVar(&noVerify, "no-verify", false, "do not compare the camera's answer with the request")
 		fs.BoolVar(&asJSON, "json", false, "print JSON")
 		fs.DurationVar(&timeout, "timeout", 3*time.Second, "how long to wait for the camera's answers")
@@ -373,7 +407,7 @@ func sdConfigCmd(ctx context.Context, args []string, lookup func(string) (string
 			clipArg = &clip
 		}
 	})
-	mut, req, err := buildSDMutation(mode, audio, loop, clipArg)
+	mut, req, err := buildSDMutation(mode, audio, loop, clipArg, recStart, recEnd)
 	if err != nil {
 		fmt.Fprintln(stderr, "iwfcam-bridge sdcard config:", err)
 		return exitConfig

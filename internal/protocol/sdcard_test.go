@@ -191,7 +191,7 @@ func TestFormatNeedsConfirmation(t *testing.T) {
 func TestGuardedGateEnumeration(t *testing.T) {
 	payloads := map[int][]byte{0: nil, 120: make([]byte, 120), 40: make([]byte, 40), 104: make([]byte, 104), 4: make([]byte, 4)}
 	built := map[[2]uint32][]int{}
-	for class := uint32(0); class <= 0x30; class++ {
+	for class := uint32(0); class <= 0x60; class++ {
 		for sub := uint32(0); sub <= 16; sub++ {
 			for n, p := range payloads {
 				if _, err := buildGuarded(1, class, sub, p, true); err == nil {
@@ -202,7 +202,7 @@ func TestGuardedGateEnumeration(t *testing.T) {
 	}
 	want := map[[2]uint32][]int{
 		{0x0f, 0}: {0}, {0x0f, 2}: {0}, {0x0f, 4}: {0}, {0x0f, 1}: {120}, {0x13, 2}: {40},
-		{0x0f, 6}: {104}, {0x0f, 8}: {4},
+		{0x0f, 6}: {104}, {0x0f, 8}: {4}, {0x50, 0}: {0},
 	}
 	if len(built) != len(want) {
 		t.Fatalf("buildable = %v, want %v", built, want)
@@ -286,5 +286,56 @@ func TestMergeSDFilesPacks(t *testing.T) {
 	}
 	if _, _, err := MergeSDFiles([][]byte{p2[:50]}); err == nil {
 		t.Error("garbage accepted")
+	}
+}
+
+func TestRecWindowEncodeDecode(t *testing.T) {
+	all, _ := EncodeRecWindow(0, 0)
+	if all != [3]uint32{0xffffffff, 0xffffffff, 0xffffffff} {
+		t.Errorf("00:00-00:00 = %x, want the whole day", all)
+	}
+	if _, err := EncodeRecWindow(8*60, 8*60); !errors.Is(err, ErrBadValue) {
+		t.Errorf("equal times: %v", err)
+	}
+	if _, err := EncodeRecWindow(7, 60); !errors.Is(err, ErrBadValue) {
+		t.Errorf("off grid: %v", err)
+	}
+	day, _ := EncodeRecWindow(19*60, 7*60)
+	w, ok := RecWindow(RecScheduleAllDays(day))
+	if !ok || w.Text() != "19:00-07:00" {
+		t.Errorf("window %+v %v", w, ok)
+	}
+	if w, ok = RecWindow(RecScheduleAllDays(all)); !ok || w.Text() != "00:00-00:00" {
+		t.Errorf("all day: %+v %v", w, ok)
+	}
+	mixed := RecScheduleAllDays(day)
+	mixed[3] = all
+	if _, ok = RecWindow(mixed); ok {
+		t.Error("days that differ were shown as one window")
+	}
+	two := RecScheduleAllDays([3]uint32{0x0000000f, 0x000000f0, 0})
+	if _, ok = RecWindow(two); ok {
+		t.Error("two windows shown as one")
+	}
+}
+
+func TestWithChangesScheduleTouchesOnlyTheScheduleBlock(t *testing.T) {
+	raw := mustHex(t, vecConfigCardRecording)
+	c, _ := ParseSDConfig(raw)
+	day, _ := EncodeRecWindow(8*60, 17*60)
+	sched := RecScheduleAllDays(day)
+	out, err := c.WithChanges(SDMutation{Schedule: &sched})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range raw {
+		inBlock := i >= sdOffSchedule && i < sdOffSchedule+84
+		if !inBlock && raw[i] != out[i] {
+			t.Errorf("byte %#x changed outside the schedule block", i)
+		}
+	}
+	got, _ := ParseSDConfig(out)
+	if got.Schedule != sched || !(SDMutation{Schedule: &sched}).Matches(got) || (SDMutation{Schedule: &sched}).Matches(c) {
+		t.Error("schedule round trip / matches")
 	}
 }
