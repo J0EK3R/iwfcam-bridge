@@ -1,16 +1,17 @@
 // This file implements the capture subcommands of "iwfcam-bridge sdcard":
 //
-//	sdcard download <name> [--param N] [--seconds N] [--dump-raw FILE]
+//	sdcard download <name> [--out FILE] [--force] [--seconds N] [--dump-raw FILE]
 //	sdcard thumb    <name> [--seconds N] [--dump-raw FILE]
 //	sdcard play     <name> [--op play|goto|stop|pause|speed] [--arg N] [--seconds N] [--dump-raw FILE]
 //
-// They are READ-ONLY towards the card and exist to RECORD what the camera sends
-// for download (0x0f/6 -> 0x0f/7 chunks), thumbnail (0x0f/8) and playback
-// (0x0f/3 -> 0x0f/5 frames). The reply formats are NOT verified on hardware, so
-// nothing is reassembled or checked: --dump-raw writes every received datagram
-// unchanged (type 3 frames not reassembled) for later analysis, and a summary of
-// the record kinds seen is printed. The recording name is checked against a fresh
-// list first; the delete op of 0x0f/3 cannot be built.
+// They are READ-ONLY towards the card. download fetches the whole recording
+// (0x0f/6 requests answered by 0x0f/7 chunks, see internal/protocol/sddownload.go)
+// into a temporary file next to the target, checks size and AVI header and renames
+// it atomically; --dump-raw additionally records every datagram. thumb and play
+// only RECORD what the camera sends (--dump-raw writes every received datagram
+// unchanged, a summary of the record kinds is printed); the thumbnail request is
+// not implemented by the camera tested. The recording name is checked against a
+// fresh list first; the delete op of 0x0f/3 cannot be built.
 //
 // Exit codes: 0 something was received, 1 the camera delivered nothing (or no
 // answer), 2 usage / unknown recording (nothing sent).
@@ -51,18 +52,20 @@ func captureArgs(args []string) (string, []string) {
 // sdCaptureCmd runs download, thumb or play.
 func sdCaptureCmd(ctx context.Context, action string, args []string, lookup func(string) (string, bool), stdout, stderr io.Writer) int {
 	name, rest := captureArgs(args)
-	var dump, opName string
+	var dump, opName, out string
+	var force bool
 	var seconds float64
-	var param, arg uint
+	var arg uint
 	var asJSON bool
 	sc, code := parseSub("sdcard "+action, rest, lookup, stdout, stderr, true, func(fs *flag.FlagSet) {
 		fs.StringVar(&dump, "dump-raw", "", "write every received datagram unchanged to this file")
-		def := map[string]float64{"download": 20, "thumb": 8, "play": 10}[action]
+		def := map[string]float64{"download": 0, "thumb": 8, "play": 10}[action]
 		fs.Float64Var(&seconds, "seconds", def, "how long to capture")
 		fs.BoolVar(&asJSON, "json", false, "print JSON")
 		switch action {
 		case "download":
-			fs.UintVar(&param, "param", 0, "download request parameter (start offset, meaning unverified)")
+			fs.StringVar(&out, "out", "", "output file (default: the recording name in the current directory)")
+			fs.BoolVar(&force, "force", false, "overwrite an existing output file")
 		case "play":
 			fs.StringVar(&opName, "op", "play", "playback operation: play, goto, stop, pause or speed")
 			fs.UintVar(&arg, "arg", 0, "operation argument (play: start time, goto: position, pause: flag, speed: value)")
@@ -75,7 +78,7 @@ func sdCaptureCmd(ctx context.Context, action string, args []string, lookup func
 		fmt.Fprintf(stderr, "iwfcam-bridge sdcard %s: give a recording name like 2026-12-09_08-20-13.avi first (see sdcard list)\n", action)
 		return exitConfig
 	}
-	if seconds <= 0 || seconds > 600 {
+	if action != "download" && (seconds <= 0 || seconds > 600) || seconds < 0 || seconds > 3600 {
 		fmt.Fprintln(stderr, "iwfcam-bridge: --seconds must be between 0 and 600")
 		return exitConfig
 	}
@@ -117,15 +120,15 @@ func sdCaptureCmd(ctx context.Context, action string, args []string, lookup func
 		fmt.Fprintf(stderr, "iwfcam-bridge sdcard %s: %q is not on the card (nothing was sent)\n", action, name)
 		return exitConfig
 	}
+	if action == "download" {
+		if dumpFile != nil {
+			conn.EnableCapture(dumpFile)
+		}
+		return sdDownload(ctx, conn, name, int64(list.Files[index].Size), out, force, seconds, asJSON, stdout, stderr)
+	}
 	var reqs [][]byte
 	var gap time.Duration
 	switch action {
-	case "download":
-		r, err := protocol.BuildSDDownload(conn.SessionID(), name, uint32(param))
-		reqs = [][]byte{r}
-		if err != nil {
-			return captureBuildFailed(stderr, err)
-		}
 	case "thumb":
 		r, err := protocol.BuildSDThumb(conn.SessionID(), index)
 		reqs = [][]byte{r}
@@ -204,4 +207,73 @@ func printCapture(w io.Writer, s captureSummary, asJSON bool) {
 	if s.DumpFile != "" {
 		fmt.Fprintf(w, "raw datagrams written to %s\n", s.DumpFile)
 	}
+}
+
+// downloadSummary is the JSON object of "sdcard download".
+type downloadSummary struct {
+	Name    string  `json:"name"`
+	Out     string  `json:"out"`
+	Bytes   int64   `json:"bytes"`
+	Seconds float64 `json:"seconds"`
+}
+
+// sdDownload fetches the recording into <out>.part, checks the size and the AVI header
+// and renames it to out. Exit 0 done, 1 camera did not deliver / failed, 2 usage.
+func sdDownload(ctx context.Context, conn *protocol.Conn, name string, size int64, out string, force bool, seconds float64, asJSON bool, stdout, stderr io.Writer) int {
+	if out == "" {
+		out = name
+	}
+	if _, err := os.Stat(out); err == nil && !force {
+		fmt.Fprintf(stderr, "iwfcam-bridge sdcard download: %s exists (use --force to overwrite; nothing was sent)\n", out)
+		return exitConfig
+	}
+	part := out + ".part"
+	f, err := os.OpenFile(part, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		fmt.Fprintln(stderr, "iwfcam-bridge sdcard download: cannot create the temporary file:", err)
+		return exitConfig
+	}
+	fail := func(code int, err error) int {
+		f.Close()
+		os.Remove(part) // never leave a partial file behind
+		fmt.Fprintln(stderr, "iwfcam-bridge sdcard download:", err)
+		return code
+	}
+	started := time.Now()
+	lastPct := -1
+	progress := func(done, total int64) {
+		if pct := int(done * 100 / total); pct/10 != lastPct/10 || done == total {
+			lastPct = pct
+			fmt.Fprintf(stderr, "%s: %d%% (%d of %d bytes)\n", name, pct, done, total)
+		}
+	}
+	opts := protocol.DownloadOptions{Total: time.Duration(seconds * float64(time.Second))}
+	if err := conn.DownloadSDFile(ctx, name, size, f, progress, opts); err != nil {
+		return fail(exitRuntime, err)
+	}
+	head := make([]byte, 12)
+	if _, err := f.ReadAt(head, 0); err != nil && size >= 12 {
+		return fail(exitRuntime, err)
+	}
+	if err := protocol.VerifyAVI(head); err != nil {
+		return fail(exitRuntime, err)
+	}
+	if st, err := f.Stat(); err != nil || st.Size() != size {
+		return fail(exitRuntime, fmt.Errorf("size mismatch: got %d bytes, the list says %d", st.Size(), size))
+	}
+	if err := f.Close(); err != nil {
+		return fail(exitRuntime, err)
+	}
+	if err := os.Rename(part, out); err != nil {
+		os.Remove(part)
+		fmt.Fprintln(stderr, "iwfcam-bridge sdcard download:", err)
+		return exitRuntime
+	}
+	sum := downloadSummary{Name: name, Out: out, Bytes: size, Seconds: time.Since(started).Seconds()}
+	if asJSON {
+		_ = encodeJSON(stdout, sum)
+	} else {
+		fmt.Fprintf(stdout, "saved %s (%d bytes) in %.1f s\n", out, size, sum.Seconds)
+	}
+	return exitOK
 }

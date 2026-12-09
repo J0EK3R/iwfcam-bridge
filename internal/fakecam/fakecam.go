@@ -53,20 +53,24 @@ type Config struct {
 
 	// SD card model (sdcard.go). Defaults: a 30434 MiB card with 29315 MiB free
 	// and the six sample recordings.
-	NoCard              bool          // no card: size/free 0/0, empty list
-	SDSizeMiB           int32         // capacity (with SDFreeMiB); 0 keeps the default
-	SDFreeMiB           int32         // free space
-	SDFiles             []SDFile      // recordings; nil = the six samples
-	SDEmpty             bool          // a card without any recording (and nothing to list)
-	SDRecording         bool          // nRecStatus = 1
-	SDFragmentBytes     int           // bytes of the list datagram per reliable frame (default 600)
-	SDDupFragments      bool          // send every list frame twice with the same packet id
-	SDDropFirstFragment bool          // lose the last fragment of the first list transmission
-	SDFormatDelay       time.Duration // time until a format wipes the card
-	SDPackEntries       int           // split the list into packs (datagrams) of this many entries; 0 = one datagram
-	SDOnlyFirstPack     bool          // send only the first pack (a list that arrives partly)
-	SDPackRaw           bool          // packs after the first carry bare entries without the 12 byte header
-	SDListNoData        bool          // answer a list request only with the empty acknowledgement
+	NoCard               bool          // no card: size/free 0/0, empty list
+	SDSizeMiB            int32         // capacity (with SDFreeMiB); 0 keeps the default
+	SDFreeMiB            int32         // free space
+	SDFiles              []SDFile      // recordings; nil = the six samples
+	SDEmpty              bool          // a card without any recording (and nothing to list)
+	SDRecording          bool          // nRecStatus = 1
+	SDFragmentBytes      int           // bytes of the list datagram per reliable frame (default 600)
+	SDDupFragments       bool          // send every list frame twice with the same packet id
+	SDDropFirstFragment  bool          // lose the last fragment of the first list transmission
+	SDFormatDelay        time.Duration // time until a format wipes the card
+	SDPackEntries        int           // split the list into packs (datagrams) of this many entries; 0 = one datagram
+	SDOnlyFirstPack      bool          // send only the first pack (a list that arrives partly)
+	SDPackRaw            bool          // packs after the first carry bare entries without the 12 byte header
+	SDDownloadNoData     bool          // never answer a download request
+	SDDownloadLoseOffset int           // never answer the download request at this offset (-1 = none, set SDDownloadLose)
+	SDDownloadLose       bool          // enable SDDownloadLoseOffset
+	SDDownloadDropFirst  bool          // lose the first reply of every chunk (the client must ask again)
+	SDListNoData         bool          // answer a list request only with the empty acknowledgement
 }
 
 // Cmd is a control record received from the client (heartbeats excluded).

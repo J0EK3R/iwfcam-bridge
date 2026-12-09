@@ -18,6 +18,7 @@ package fakecam
 
 import (
 	"encoding/binary"
+	"fmt"
 	"net"
 	"net/netip"
 	"time"
@@ -67,6 +68,7 @@ type sdModel struct {
 	listIDs                     map[uint16]bool // low 16 bits of the list packet ids sent
 	acked                       map[uint16]bool // list ids the client acknowledged
 	formatCount                 int
+	dropped                     map[string]bool // download chunks whose first reply was withheld
 }
 
 // newSDModel builds the initial card from the config.
@@ -391,13 +393,7 @@ func (c *Cam) captureReplyLocked(conn *net.UDPConn, dst netip.AddrPort, sub uint
 		if !known(name) {
 			return
 		}
-		for i := 0; i < 2; i++ {
-			chunk := make([]byte, 0x6c+500)
-			copy(chunk, name)
-			le.PutUint32(chunk[0x64:], uint32(i*500))
-			le.PutUint32(chunk[0x68:], 500)
-			c.sendControlLocked(conn, dst, typeControl, 0x0f, 7, chunk)
-		}
+		c.downloadChunkLocked(conn, dst, name, int(le.Uint32(p[0x64:])))
 	case sub == 8 && len(p) == 4:
 		if int(le.Uint32(p)>>16) < len(c.sd.files) {
 			c.sendControlLocked(conn, dst, typeControl, 0x0f, 8, TestJPEG(1))
@@ -419,4 +415,55 @@ func indexNUL(b []byte) int {
 		}
 	}
 	return len(b)
+}
+
+// FakeFileBytes returns the deterministic content of a fake recording: an AVI header
+// with a placeholder RIFF size, then a repeating pattern.
+func FakeFileBytes(name string, size uint32) []byte {
+	b := make([]byte, size)
+	for i := range b {
+		b[i] = byte(i*7 + len(name))
+	}
+	if size >= 12 {
+		copy(b, "RIFF")
+		binary.LittleEndian.PutUint32(b[4:], 51<<20) // oversized placeholder, as on the real camera
+		copy(b[8:], "AVI ")
+	}
+	return b
+}
+
+// downloadChunkLocked answers a download request with the chunk at offset: one type 1
+// 0x0f/7 record {name[0x64], offset, len, data}, 896 data bytes (fewer at the end).
+// The reply is withheld according to the SDDownload* knobs.
+func (c *Cam) downloadChunkLocked(conn *net.UDPConn, dst netip.AddrPort, name string, offset int) {
+	if c.cfg.SDDownloadNoData || (c.cfg.SDDownloadLose && offset == c.cfg.SDDownloadLoseOffset) {
+		return
+	}
+	if c.cfg.SDDownloadDropFirst {
+		key := fmt.Sprintf("%s@%d", name, offset)
+		if c.sd.dropped == nil {
+			c.sd.dropped = map[string]bool{}
+		}
+		if !c.sd.dropped[key] {
+			c.sd.dropped[key] = true
+			return
+		}
+	}
+	var size uint32
+	for _, f := range c.sd.files {
+		if f.Name == name {
+			size = f.Size
+		}
+	}
+	if offset < 0 || offset >= int(size) {
+		return
+	}
+	n := min(896, int(size)-offset)
+	file := FakeFileBytes(name, size)
+	chunk := make([]byte, 0x6c+n)
+	copy(chunk, name)
+	binary.LittleEndian.PutUint32(chunk[0x64:], uint32(offset))
+	binary.LittleEndian.PutUint32(chunk[0x68:], uint32(n))
+	copy(chunk[0x6c:], file[offset:offset+n])
+	c.sendControlLocked(conn, dst, typeControl, 0x0f, 7, chunk)
 }

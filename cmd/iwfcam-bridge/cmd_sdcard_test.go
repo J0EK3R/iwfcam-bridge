@@ -320,7 +320,6 @@ func TestSDCaptureCommandsDumpRawDatagrams(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"download", name}, "sub=7"},
 		{[]string{"thumb", name}, "sub=8"},
 		{[]string{"play", name}, "sub=5"},
 		{[]string{"play", name, "--op", "pause", "--arg", "1"}, ""},
@@ -355,6 +354,54 @@ func TestSDCaptureCommandsDumpRawDatagrams(t *testing.T) {
 	for _, c := range cam.Received()[before:] {
 		if c.Class == 0x0f && (c.Sub == 3 || c.Sub == 6 || c.Sub == 8) {
 			t.Errorf("a refused capture command reached the camera: %+v", c)
+		}
+	}
+}
+
+func TestSDDownloadWholeFile(t *testing.T) {
+	cam := newFake(t, fakecam.Config{})
+	const name = "2026-12-09_08-26-15.avi" // 44980 bytes: 50 full chunks and a partial last one
+	dir := t.TempDir()
+	out := filepath.Join(dir, "rec.avi")
+	dump := filepath.Join(dir, "raw.bin")
+	code, so, errs := subcli(t, cam, "sdcard", "download", name, "--ip", "127.0.0.1", "--out", out, "--dump-raw", dump)
+	if code != 0 || !strings.Contains(so, "saved") {
+		t.Fatalf("code %d out %q err %q", code, so, errs)
+	}
+	got, _ := os.ReadFile(out)
+	if string(got) != string(fakecam.FakeFileBytes(name, 44980)) {
+		t.Errorf("downloaded %d bytes differ from the camera's file", len(got))
+	}
+	if _, err := os.Stat(out + ".part"); err == nil {
+		t.Error("the .part file was left behind")
+	}
+	if raw, _ := os.ReadFile(dump); len(raw) < 44980 {
+		t.Errorf("raw dump has %d bytes", len(raw))
+	}
+	// An existing target is not overwritten without --force.
+	if code, _, _ := subcli(t, cam, "sdcard", "download", name, "--ip", "127.0.0.1", "--out", out); code != exitConfig {
+		t.Errorf("overwrite without --force: code %d", code)
+	}
+	if code, _, _ := subcli(t, cam, "sdcard", "download", name, "--ip", "127.0.0.1", "--out", out, "--force"); code != 0 {
+		t.Errorf("--force: code %d", code)
+	}
+}
+
+func TestSDDownloadFailsCleanly(t *testing.T) {
+	for name, cfg := range map[string]fakecam.Config{
+		"nothing delivered": {SDDownloadNoData: true},
+		"a lost chunk":      {SDDownloadLose: true, SDDownloadLoseOffset: 896 * 3},
+	} {
+		cam := newFake(t, cfg)
+		out := filepath.Join(t.TempDir(), "rec.avi")
+		code, _, errs := subcli(t, cam, "sdcard", "download", "2026-12-09_08-26-15.avi", "--ip", "127.0.0.1", "--out", out, "--seconds", "6")
+		if code != exitRuntime || errs == "" {
+			t.Errorf("%s: code %d %q", name, code, errs)
+		}
+		for _, p := range []string{out, out + ".part"} {
+			if _, err := os.Stat(p); err == nil {
+				t.Errorf("%s: %s exists after a failed download", name, p)
+			}
 		}
 	}
 }

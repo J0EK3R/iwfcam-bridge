@@ -279,3 +279,59 @@ func TestListSDFilesPartialIsAnError(t *testing.T) {
 		t.Errorf("err %v files %d declared %d", err, len(list.Files), list.Declared)
 	}
 }
+
+// memFile is an io.WriterAt over a byte slice.
+type memFile []byte
+
+func (m memFile) WriteAt(p []byte, off int64) (int, error) { return copy(m[off:], p), nil }
+
+func TestDownloadSDFileChunksAndPartialLastChunk(t *testing.T) {
+	_, c := sdCam(t, fakecam.Config{})
+	const name = "2026-12-09_08-20-13.avi" // 45311 bytes
+	buf := make(memFile, 45311)
+	var calls int
+	err := c.DownloadSDFile(context.Background(), name, 45311, buf, func(done, total int64) { calls++ }, protocol.DownloadOptions{})
+	if err != nil || string(buf) != string(fakecam.FakeFileBytes(name, 45311)) {
+		t.Fatalf("err %v, content equal %v", err, string(buf) == string(fakecam.FakeFileBytes(name, 45311)))
+	}
+	if calls != 51 { // 50 x 896 + 511
+		t.Errorf("%d progress calls, want 51", calls)
+	}
+	if err := protocol.VerifyAVI(buf); err != nil {
+		t.Error(err)
+	}
+	if protocol.VerifyAVI([]byte("RIFF....WAVE")) == nil {
+		t.Error("a WAVE accepted as AVI")
+	}
+}
+
+func TestDownloadSDFileAsksAgainForLostReplies(t *testing.T) {
+	cam, c := sdCam(t, fakecam.Config{SDDownloadDropFirst: true})
+	const name = "2026-12-09_08-23-14.avi" // 45636 bytes
+	buf := make(memFile, 45636)
+	err := c.DownloadSDFile(context.Background(), name, 45636, buf, nil, protocol.DownloadOptions{ChunkWait: 80 * time.Millisecond})
+	if err != nil || string(buf) != string(fakecam.FakeFileBytes(name, 45636)) {
+		t.Fatalf("err %v", err)
+	}
+	if n := sdCount(cam, 0x0f, 6); n < 2*51 {
+		t.Errorf("%d requests: every chunk should have been asked for twice", n)
+	}
+}
+
+func TestDownloadSDFileErrors(t *testing.T) {
+	_, c := sdCam(t, fakecam.Config{SDDownloadNoData: true})
+	err := c.DownloadSDFile(context.Background(), "2026-12-09_08-20-13.avi", 45311, make(memFile, 45311), nil,
+		protocol.DownloadOptions{ChunkWait: 50 * time.Millisecond, Retries: 1})
+	if !errors.Is(err, protocol.ErrNoData) {
+		t.Errorf("no data: %v", err)
+	}
+	_, c2 := sdCam(t, fakecam.Config{SDDownloadLose: true, SDDownloadLoseOffset: 896 * 2})
+	err = c2.DownloadSDFile(context.Background(), "2026-12-09_08-20-13.avi", 45311, make(memFile, 45311), nil,
+		protocol.DownloadOptions{ChunkWait: 50 * time.Millisecond, Retries: 1})
+	if !errors.Is(err, protocol.ErrDownloadStalled) {
+		t.Errorf("lost chunk: %v", err)
+	}
+	if err := c.DownloadSDFile(context.Background(), "../x.avi", 10, make(memFile, 10), nil, protocol.DownloadOptions{}); err == nil {
+		t.Error("bad name accepted")
+	}
+}

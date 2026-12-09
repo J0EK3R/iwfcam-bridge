@@ -98,14 +98,23 @@ from a real camera: `0x001FFFFF 0x00000000 0xFFFFE000` = on 19:15, off 05:15.
   built.
 - The sleep command stays blocked.
 
-## Capture commands (download, thumbnail, playback)
+## Download
 
-`sdcard download <name>`, `sdcard thumb <name>` and `sdcard play <name> [--op play|goto|stop|pause|speed] [--arg N]`
-are read-only towards the card. Their reply formats are **not verified**, so they do not decode anything: with
-`--dump-raw FILE` (the file must not exist) every received datagram is written unchanged (reliable frames not
-reassembled), and a summary of the record kinds seen is printed. Every type 3 frame is acknowledged so the camera keeps
-sending. `--seconds N` sets the capture time. The recording name is checked against a fresh list first. The delete
-operation of the playback command cannot be built. Exit 1 means the camera delivered nothing.
+`sdcard download <name> [--out FILE] [--force] [--seconds N] [--dump-raw FILE]` saves a recording (read-only towards the
+card). The request is class 0x0f sub 6 with `{name[0x64], u32 offset}`; the camera answers with ONE chunk per request,
+a type 1 record of class 0x0f sub 7 `{name[0x64], u32 offset, u32 len, data[len]}` (896 data bytes for the first chunk).
+The client asks for the next offset (`offset += len`) until the size from the recordings list is reached. The size
+field inside the AVI header is an oversized placeholder and is not used. A chunk that does not arrive is asked for again
+(three repeats); the download fails if the camera does not deliver (exit 1). The data goes to `<out>.part`; size and the
+AVI header are checked before the file is renamed atomically, and a failed download leaves no file. An existing target
+needs `--force`. With `--dump-raw` every received datagram is also written to a file.
+
+## Thumbnails and playback
+
+The thumbnail request (0x0f/8) is not implemented by the camera firmware tested: it never answers, so it is not
+offered (`sdcard thumb` only records what arrives). `sdcard play <name> [--op play|goto|stop|pause|speed] [--arg N]
+[--seconds N] [--dump-raw FILE]` records the playback replies for analysis; the delete operation cannot be built. Exit 1
+means the camera delivered nothing.
 
 ## Validation script for the unverified writes
 
