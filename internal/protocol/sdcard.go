@@ -22,7 +22,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"sort"
 	"time"
 )
 
@@ -324,50 +323,6 @@ func ParseSDFiles(p []byte) (files []SDFile, declared int, err error) {
 			Size:   le.Uint32(e[0x68:]),
 		})
 	}
-	return files, declared, nil
-}
-
-// MergeSDFiles combines the payloads of all list datagrams received for one request.
-// A long list arrives in several packs (and every pack is re-sent until it is
-// acknowledged), so a single datagram may hold only part of the recordings. The
-// announced entry count comes from the first payload with a plausible count; a payload that starts with the
-// same count carries the 12 byte header, any other payload is a continuation made
-// of bare entries. Entries are de-duplicated by name and sorted by start time.
-// declared is the announced count; the list is complete when len(files) >= declared.
-func MergeSDFiles(payloads [][]byte) (files []SDFile, declared int, err error) {
-	seen := map[string]bool{}
-	found := false
-	for _, p := range payloads { // the announced count: the first payload that starts with a plausible count
-		if len(p) >= sdFileHeaderLen && binary.LittleEndian.Uint32(p) <= sdMaxFiles {
-			declared, found = int(binary.LittleEndian.Uint32(p)), true
-			break
-		}
-	}
-	if !found {
-		return nil, 0, ErrShortPacket
-	}
-	for _, p := range payloads {
-		body := p
-		if len(p) < sdFileHeaderLen || int(binary.LittleEndian.Uint32(p)) != declared {
-			body = append(make([]byte, sdFileHeaderLen), p...) // bare entries: give them a header
-		}
-		part, _, perr := ParseSDFiles(body)
-		if perr != nil {
-			continue
-		}
-		for _, f := range part {
-			if !seen[f.Name] {
-				seen[f.Name] = true
-				files = append(files, f)
-			}
-		}
-	}
-	sort.SliceStable(files, func(a, b int) bool {
-		if files[a].Start != files[b].Start {
-			return files[a].Start < files[b].Start
-		}
-		return files[a].Name < files[b].Name
-	})
 	return files, declared, nil
 }
 

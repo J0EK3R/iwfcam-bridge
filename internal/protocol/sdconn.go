@@ -87,20 +87,22 @@ func (c *Conn) ListSDFiles(ctx context.Context, wait time.Duration) (SDFileList,
 			}
 			nextSend = time.Now().Add(listResendEvery)
 		}
-		// Wait a short step, then look at everything that arrived: the list is
-		// complete only when all announced entries are there (long lists come in
-		// several packs, and every pack is re-sent until acknowledged).
+		// Wait a short step, then look at every complete list datagram that arrived (a
+		// long list is one datagram in several reliable frames, re-sent until acknowledged).
+		// It is complete when it holds all the entries its header announces.
 		if _, _, err := c.await(ctx, mark, func(ControlRecord) bool { return false }, min(listPoll, max(time.Until(deadline), 0))); err != nil {
 			return SDFileList{}, err
 		}
-		if payloads := c.listPayloads(mark); len(payloads) > 0 {
-			files, declared, perr := MergeSDFiles(payloads)
+		for _, payload := range c.listPayloads(mark) {
+			files, declared, perr := ParseSDFiles(payload)
 			if perr != nil {
 				return SDFileList{}, perr
 			}
-			partial = SDFileList{Files: files, Declared: declared}
 			if len(files) >= declared {
-				return partial, nil
+				return SDFileList{Files: files, Declared: declared}, nil
+			}
+			if len(files) >= len(partial.Files) {
+				partial = SDFileList{Files: files, Declared: declared}
 			}
 		}
 		if !time.Now().Before(deadline) {

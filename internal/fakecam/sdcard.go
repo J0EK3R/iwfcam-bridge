@@ -238,14 +238,11 @@ func (c *Cam) startFormatLocked(conn *net.UDPConn, dst netip.AddrPort) {
 // listDatagramLocked builds the control datagram of the list reply: type 2,
 // class 0x0f, sub 2, payload length, flag, then 12 byte header + entries + 8
 // trailing pad bytes (as observed: length = count*108 + 0x14).
-func (c *Cam) listDatagramLocked(files []SDFile, total int, header bool) []byte {
-	pl := make([]byte, 0, 12+108*len(files)+8)
-	if header {
-		pl = make([]byte, 12, 12+108*len(files)+8)
-		binary.LittleEndian.PutUint32(pl[0:], uint32(total))
-		binary.LittleEndian.PutUint32(pl[4:], 1) // tag
-		binary.LittleEndian.PutUint32(pl[8:], 1) // format
-	}
+func (c *Cam) listDatagramLocked(files []SDFile) []byte {
+	pl := make([]byte, 12, 12+108*len(files)+8)
+	binary.LittleEndian.PutUint32(pl[0:], uint32(len(files)))
+	binary.LittleEndian.PutUint32(pl[4:], 1) // tag
+	binary.LittleEndian.PutUint32(pl[8:], 1) // format
 	for _, f := range files {
 		e := make([]byte, 108)
 		copy(e, f.Name)
@@ -266,19 +263,14 @@ func (c *Cam) listDatagramLocked(files []SDFile, total int, header bool) []byte 
 	return append(dg, pl...)
 }
 
-// reliableFrame builds one type 3 control-over-reliable frame. The fragment at
-// offset 0 carries the u32 datagram length prefix.
-func reliableFrame(pktid uint32, dglen int, last bool, fragoff int, data []byte) []byte {
-	b := make([]byte, 0, 28+len(data))
-	flag := uint32(0)
-	if last {
-		flag = 1
-	}
-	for _, v := range []uint32{2, 0x00030001, pktid, uint32(dglen), flag, uint32(fragoff)} {
+// reliableFrame builds one type 3 control-over-reliable frame: channel 1, subtype
+// 0x00030001, pktid = message id | fragment index << 16, this fragment's length, the
+// fragment count, a reserved 0, the total payload length (repeated on every fragment),
+// then the fragment's data.
+func reliableFrame(msg uint32, index, count, total int, data []byte) []byte {
+	b := make([]byte, 0, 36+len(data))
+	for _, v := range []uint32{1, 0x00030001, msg | uint32(index)<<16, uint32(len(data)), uint32(count), 0, uint32(total)} {
 		b = binary.LittleEndian.AppendUint32(b, v)
-	}
-	if fragoff == 0 {
-		b = binary.LittleEndian.AppendUint32(b, uint32(dglen))
 	}
 	return record(3, append(b, data...))
 }
@@ -292,28 +284,16 @@ func (c *Cam) startListLocked(conn *net.UDPConn, dst netip.AddrPort) {
 	if c.sd.size <= 0 || c.cfg.SDListNoData || (len(c.sd.files) == 0 && c.cfg.SDEmpty) || c.silent || c.closed {
 		return
 	}
-	files := c.sd.files
-	n := c.cfg.SDPackEntries
-	if n <= 0 {
-		n = max(len(files), 1)
-	}
-	var dgs [][]byte
-	for i := 0; i < max(len(files), 1); i += n {
-		dgs = append(dgs, c.listDatagramLocked(files[i:min(i+n, len(files))], len(files), i == 0 || !c.cfg.SDPackRaw))
-	}
-	if c.cfg.SDOnlyFirstPack {
-		dgs = dgs[:1]
-	}
 	c.wg.Add(1)
-	go c.sendListRounds(conn, dst, dgs)
+	go c.sendListRounds(conn, dst, c.listDatagramLocked(c.sd.files))
 }
 
 // sendListRounds transmits the datagram, each round with a fresh packet id.
-func (c *Cam) sendListRounds(conn *net.UDPConn, dst netip.AddrPort, dgs [][]byte) {
+func (c *Cam) sendListRounds(conn *net.UDPConn, dst netip.AddrPort, dg []byte) {
 	defer c.wg.Done()
 	frag := c.cfg.SDFragmentBytes
 	if frag <= 0 {
-		frag = 600
+		frag = 0x408 // the camera's fragment size
 	}
 	for round := 0; round < 8; round++ {
 		c.mu.Lock()
@@ -321,42 +301,34 @@ func (c *Cam) sendListRounds(conn *net.UDPConn, dst netip.AddrPort, dgs [][]byte
 			c.mu.Unlock()
 			return
 		}
+		c.sd.pktBase++
+		pktid := c.sd.pktBase
 		c.mu.Unlock()
 
-		var roundIDs []uint16
-		for _, dg := range dgs {
+		var frames [][]byte
+		count := (len(dg) + frag - 1) / frag
+		for i := 0; i < count; i++ {
+			frames = append(frames, reliableFrame(pktid&0xffff, i, count, len(dg), dg[i*frag:min((i+1)*frag, len(dg))]))
+		}
+		lose := len(frames) > 1 && (c.cfg.SDNeverComplete || (c.cfg.SDDropFirstFragment && round == 0))
+		if lose {
+			frames = frames[:len(frames)-1] // a lost last fragment: the datagram stays incomplete
+		} else {
+			// Only a completely sent message counts as acknowledged by the client's frame ACKs
+			// (the client acknowledges every frame it gets).
 			c.mu.Lock()
-			c.sd.pktBase++
-			pktid := c.sd.pktBase
+			c.sd.listIDs[uint16(pktid)] = true
 			c.mu.Unlock()
-			var frames [][]byte
-			for off := 0; off < len(dg); off += frag {
-				end := min(off+frag, len(dg))
-				frames = append(frames, reliableFrame(pktid, len(dg), end == len(dg), off, dg[off:end]))
-			}
-			if c.cfg.SDDropFirstFragment && round == 0 && len(frames) > 1 {
-				frames = frames[:len(frames)-1] // a lost last fragment: the client must wait for the re-send
-			} else {
-				// Only a completely sent packet counts as acknowledged by the
-				// client's frame ACKs (the client acknowledges every frame it gets).
-				c.mu.Lock()
-				c.sd.listIDs[uint16(pktid)] = true
-				c.mu.Unlock()
-				roundIDs = append(roundIDs, uint16(pktid))
-			}
-			for _, f := range frames {
-				c.write(conn, dst, f)
-				if c.cfg.SDDupFragments {
-					c.write(conn, dst, f) // same packet id twice: must be delivered once
-				}
+		}
+		for _, f := range frames {
+			c.write(conn, dst, f)
+			if c.cfg.SDDupFragments {
+				c.write(conn, dst, f) // same message id twice: must be delivered once
 			}
 		}
 		time.Sleep(150 * time.Millisecond)
 		c.mu.Lock()
-		acked := len(roundIDs) == len(dgs)
-		for _, id := range roundIDs {
-			acked = acked && c.sd.acked[id]
-		}
+		acked := c.sd.acked[uint16(pktid)]
 		c.mu.Unlock()
 		if acked {
 			return

@@ -57,20 +57,24 @@ The camera repeats the whole list with a new packet id until it is acknowledged,
 frame, reassembles the fragments per packet id and ignores repeats of a finished packet id.
 
 ```
-type-3 record:  +0x08 channel (2) | +0x0c subtype 0x00030001 | +0x10 packet id | +0x14 datagram length
-                +0x18 flag (1 = last) | +0x1c fragment offset | +0x20 data
-                (the fragment at offset 0 starts with a u32 copy of the datagram length)
+type-3 record:  +0x08 channel (1) | +0x0c subtype 0x00030001 | +0x10 message id | fragment index << 16
+                +0x14 fragment length | +0x18 fragment count | +0x1c reserved | +0x20 total length | +0x24 data
 datagram:       u32 type | u32 class | u32 sub | u32 payload length | u32 flag | payload
 list payload:   u32 count | u32 tag | u32 format | count x 108 byte entries
 entry:          +0x00 name (NUL terminated, YYYY-MM-DD_HH-MM-SS.avi) | +0x48 index db path
                 +0x60 u32 start | +0x64 u32 end | +0x68 u32 size in bytes
 ```
 
-A long list arrives in several packs (separate datagrams, each re-sent until acknowledged) and a pack may itself span
-several reliable frames. The bridge keeps collecting: the announced count is the one of the first header, packs are
-merged by recording name (repeats are ignored) and the list is returned only when all announced entries are there. If
-the time runs out first, the result is an error ("recordings list incomplete: only N of M entries arrived"), never a
-silently short list. The entry count of one datagram is recomputed from its payload length when the header disagrees. Start and end are the camera's
+A long list is ONE control datagram that the camera splits into several reliable frames of at most 1032 payload bytes (the
+list of 67 recordings is 8 frames, 9 entries fit into the first one). Per frame (offsets from "2TEG"): `+0x08` channel
+(1 for the list, the live and playback stream use 2), `+0x0c` subtype `0x00030001`, `+0x10` pktid (low 16 bits = message
+id, the same on all fragments and the id to acknowledge; high 16 bits = fragment index), `+0x14` length of this fragment's
+payload, `+0x18` fragment count, `+0x1c` reserved, `+0x20` total length of the whole payload (repeated on every fragment),
+`+0x24` payload. The bridge acknowledges every frame, collects the fragments of channel 1 per message id and delivers the
+datagram when all fragments are there and their lengths add up to the total. The camera sends all fragments at once and
+repeats the whole set with a new message id until it is acknowledged. If the datagram stays incomplete until the time
+runs out, the result is an error, never a silently short list ("recordings list incomplete" when a complete datagram
+holds fewer entries than its header announces). The entry count of one datagram is recomputed from its payload length when the header disagrees. Start and end are the camera's
 **local wall clock** as seconds since 1970, without a time zone; the bridge prints them as naive local ISO strings
 (`2026-12-09T08:20:14`) and never converts them. Files are AVI. A card that was just formatted lists nothing until the
 first clip is closed. A camera that answers a list request only with the empty acknowledgement is reported as an empty

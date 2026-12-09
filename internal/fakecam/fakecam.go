@@ -59,13 +59,11 @@ type Config struct {
 	SDFiles              []SDFile      // recordings; nil = the six samples
 	SDEmpty              bool          // a card without any recording (and nothing to list)
 	SDRecording          bool          // nRecStatus = 1
-	SDFragmentBytes      int           // bytes of the list datagram per reliable frame (default 600)
+	SDFragmentBytes      int           // bytes of the list datagram per reliable frame (default 0x408)
 	SDDupFragments       bool          // send every list frame twice with the same packet id
 	SDDropFirstFragment  bool          // lose the last fragment of the first list transmission
 	SDFormatDelay        time.Duration // time until a format wipes the card
-	SDPackEntries        int           // split the list into packs (datagrams) of this many entries; 0 = one datagram
-	SDOnlyFirstPack      bool          // send only the first pack (a list that arrives partly)
-	SDPackRaw            bool          // packs after the first carry bare entries without the 12 byte header
+	SDNeverComplete      bool          // lose the last fragment of every transmission: the list never completes
 	SDDownloadNoData     bool          // never answer a download request
 	SDDownloadLoseOffset int           // never answer the download request at this offset (-1 = none, set SDDownloadLose)
 	SDDownloadLose       bool          // enable SDDownloadLoseOffset

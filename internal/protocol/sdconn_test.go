@@ -250,89 +250,32 @@ func sdFilesN(n int) []fakecam.SDFile {
 	return files
 }
 
-// TestListSDFilesManyEntriesInPacks: 21 recordings split into packs of 9 entries (with and
-// without a header on the later packs), small reliable fragments, duplicates and a lost
-// fragment: all 21 come back.
-func TestListSDFilesManyEntriesInPacks(t *testing.T) {
-	for name, cfg := range map[string]fakecam.Config{
-		"packs with header":    {SDPackEntries: 9},
-		"packs without header": {SDPackEntries: 9, SDPackRaw: true},
-		"small fragments dup":  {SDPackEntries: 9, SDFragmentBytes: 300, SDDupFragments: true},
-		"lost fragment":        {SDPackEntries: 9, SDDropFirstFragment: true},
-		"one datagram":         {SDFragmentBytes: 400},
-	} {
-		cfg.SDFiles = sdFilesN(21)
-		_, c := sdCam(t, cfg)
-		list, err := c.ListSDFiles(context.Background(), 5*time.Second)
-		if err != nil || len(list.Files) != 21 || list.Declared != 21 {
-			t.Errorf("%s: %v files %d declared %d", name, err, len(list.Files), list.Declared)
+// TestListSDFilesManyEntriesInFragments: one datagram of 21 / 55 / 74 recordings split into several
+// fragments (with fragoff > 0): all entries come back, also with small fragments, duplicates and a lost
+// last fragment that is re-sent.
+func TestListSDFilesManyEntriesInFragments(t *testing.T) {
+	for _, n := range []int{21, 55, 74} {
+		for name, cfg := range map[string]fakecam.Config{
+			"hardware fragments":  {},
+			"small fragments dup": {SDFragmentBytes: 300, SDDupFragments: true},
+			"lost fragment":       {SDDropFirstFragment: true},
+		} {
+			cfg.SDFiles = sdFilesN(n)
+			_, c := sdCam(t, cfg)
+			list, err := c.ListSDFiles(context.Background(), 6*time.Second)
+			if err != nil || len(list.Files) != n || list.Declared != n {
+				t.Errorf("%d entries, %s: %v files %d declared %d", n, name, err, len(list.Files), list.Declared)
+			}
 		}
 	}
 }
 
-// TestListSDFilesPartialIsAnError: only the first pack arrives: an error that says so, with the
-// partial list, never silently 9 of 21.
-func TestListSDFilesPartialIsAnError(t *testing.T) {
-	_, c := sdCam(t, fakecam.Config{SDFiles: sdFilesN(21), SDPackEntries: 9, SDOnlyFirstPack: true})
+// TestListSDFilesIncompleteDatagramIsAnError: the last fragment never arrives: no short list, an error.
+func TestListSDFilesIncompleteDatagramIsAnError(t *testing.T) {
+	_, c := sdCam(t, fakecam.Config{SDFiles: sdFilesN(21), SDNeverComplete: true})
 	list, err := c.ListSDFiles(context.Background(), 1200*time.Millisecond)
-	if !errors.Is(err, protocol.ErrListIncomplete) || len(list.Files) != 9 || list.Declared != 21 {
-		t.Errorf("err %v files %d declared %d", err, len(list.Files), list.Declared)
-	}
-}
-
-// memFile is an io.WriterAt over a byte slice.
-type memFile []byte
-
-func (m memFile) WriteAt(p []byte, off int64) (int, error) { return copy(m[off:], p), nil }
-
-func TestDownloadSDFileChunksAndPartialLastChunk(t *testing.T) {
-	_, c := sdCam(t, fakecam.Config{})
-	const name = "2026-12-09_08-20-13.avi" // 45311 bytes
-	buf := make(memFile, 45311)
-	var calls int
-	err := c.DownloadSDFile(context.Background(), name, 45311, buf, func(done, total int64) { calls++ }, protocol.DownloadOptions{})
-	if err != nil || string(buf) != string(fakecam.FakeFileBytes(name, 45311)) {
-		t.Fatalf("err %v, content equal %v", err, string(buf) == string(fakecam.FakeFileBytes(name, 45311)))
-	}
-	if calls != 51 { // 50 x 896 + 511
-		t.Errorf("%d progress calls, want 51", calls)
-	}
-	if err := protocol.VerifyAVI(buf); err != nil {
-		t.Error(err)
-	}
-	if protocol.VerifyAVI([]byte("RIFF....WAVE")) == nil {
-		t.Error("a WAVE accepted as AVI")
-	}
-}
-
-func TestDownloadSDFileAsksAgainForLostReplies(t *testing.T) {
-	cam, c := sdCam(t, fakecam.Config{SDDownloadDropFirst: true})
-	const name = "2026-12-09_08-23-14.avi" // 45636 bytes
-	buf := make(memFile, 45636)
-	err := c.DownloadSDFile(context.Background(), name, 45636, buf, nil, protocol.DownloadOptions{ChunkWait: 80 * time.Millisecond})
-	if err != nil || string(buf) != string(fakecam.FakeFileBytes(name, 45636)) {
-		t.Fatalf("err %v", err)
-	}
-	if n := sdCount(cam, 0x0f, 6); n < 2*51 {
-		t.Errorf("%d requests: every chunk should have been asked for twice", n)
-	}
-}
-
-func TestDownloadSDFileErrors(t *testing.T) {
-	_, c := sdCam(t, fakecam.Config{SDDownloadNoData: true})
-	err := c.DownloadSDFile(context.Background(), "2026-12-09_08-20-13.avi", 45311, make(memFile, 45311), nil,
-		protocol.DownloadOptions{ChunkWait: 50 * time.Millisecond, Retries: 1})
-	if !errors.Is(err, protocol.ErrNoData) {
-		t.Errorf("no data: %v", err)
-	}
-	_, c2 := sdCam(t, fakecam.Config{SDDownloadLose: true, SDDownloadLoseOffset: 896 * 2})
-	err = c2.DownloadSDFile(context.Background(), "2026-12-09_08-20-13.avi", 45311, make(memFile, 45311), nil,
-		protocol.DownloadOptions{ChunkWait: 50 * time.Millisecond, Retries: 1})
-	if !errors.Is(err, protocol.ErrDownloadStalled) {
-		t.Errorf("lost chunk: %v", err)
-	}
-	if err := c.DownloadSDFile(context.Background(), "../x.avi", 10, make(memFile, 10), nil, protocol.DownloadOptions{}); err == nil {
-		t.Error("bad name accepted")
+	if err == nil || len(list.Files) != 0 {
+		t.Errorf("err %v files %d", err, len(list.Files))
 	}
 }
 

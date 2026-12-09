@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -447,5 +448,19 @@ func TestRebootCommand(t *testing.T) {
 	}
 	if n := sdSent(cam, 0x50, 0); n != 2 {
 		t.Errorf("%d reboot records, want 2", n)
+	}
+}
+
+func TestSDListManyRecordingsAcrossFragments(t *testing.T) {
+	files := make([]fakecam.SDFile, 74)
+	for i := range files {
+		start := uint32(1796804414 + 181*i)
+		files[i] = fakecam.SDFile{Name: fmt.Sprintf("2026-12-09_%02d-%02d-00.avi", i/60+8, i%60), Start: start, End: start + 180, Size: 1000}
+	}
+	cam := newFake(t, fakecam.Config{SDFiles: files})
+	code, out, errs := subcli(t, cam, "sdcard", "list", "--ip", "127.0.0.1", "--json")
+	var got sdListOut
+	if err := json.Unmarshal([]byte(out), &got); err != nil || code != 0 || got.Count != 74 || got.Declared != 74 {
+		t.Errorf("code %d %v count %d declared %d err %q", code, err, got.Count, got.Declared, errs)
 	}
 }
