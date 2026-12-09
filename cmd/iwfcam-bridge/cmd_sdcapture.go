@@ -60,7 +60,11 @@ func sdCaptureCmd(ctx context.Context, action string, args []string, lookup func
 	sc, code := parseSub("sdcard "+action, rest, lookup, stdout, stderr, true, func(fs *flag.FlagSet) {
 		fs.StringVar(&dump, "dump-raw", "", "write every received datagram unchanged to this file")
 		def := map[string]float64{"download": 0, "thumb": 8, "play": 10}[action]
-		fs.Float64Var(&seconds, "seconds", def, "how long to capture")
+		usage := "how long to capture, 1 to 600 seconds"
+		if action == "download" {
+			usage = "time limit of the whole download in seconds (0 = automatic, at most 3600)"
+		}
+		fs.Float64Var(&seconds, "seconds", def, usage)
 		fs.BoolVar(&asJSON, "json", false, "print JSON")
 		switch action {
 		case "download":
@@ -75,11 +79,11 @@ func sdCaptureCmd(ctx context.Context, action string, args []string, lookup func
 		return code
 	}
 	if name == "" || !protocol.ValidRecordingName(name) {
-		fmt.Fprintf(stderr, "iwfcam-bridge sdcard %s: give a recording name like 2026-12-09_08-20-13.avi first (see sdcard list)\n", action)
+		fmt.Fprintf(stderr, "iwfcam-bridge sdcard %s: give a recording name like 2024-01-01_12-00-00.avi first (see sdcard list)\n", action)
 		return exitConfig
 	}
 	if action != "download" && (seconds <= 0 || seconds > 600) || seconds < 0 || seconds > 3600 {
-		fmt.Fprintln(stderr, "iwfcam-bridge: --seconds must be between 0 and 600")
+		fmt.Fprintln(stderr, "iwfcam-bridge: --seconds is out of range (capture: 1 to 600, download: 0 to 3600)")
 		return exitConfig
 	}
 	op := protocol.PlayStart
