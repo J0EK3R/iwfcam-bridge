@@ -116,7 +116,7 @@ func TestValueRange(t *testing.T) {
 
 // TestNoOtherCodeBuildsControlRecords greps the non-test sources: control
 // records may only be built in control.go, settings.go (the allow-lists) and
-// conn.go (through them), and the sleep sub command appears only in the guard.
+// sdcard.go (buildGuarded, the gate of the SD and IR-schedule writes), and the sleep sub command appears only in the guard.
 func TestNoOtherCodeBuildsControlRecords(t *testing.T) {
 	call := regexp.MustCompile(`BuildControl\(`)
 	root := filepath.Join("..", "..")
@@ -127,6 +127,15 @@ func TestNoOtherCodeBuildsControlRecords(t *testing.T) {
 		data, _ := os.ReadFile(path)
 		switch filepath.Base(path) {
 		case "control.go", "settings.go":
+			return nil
+		case "sdcard.go":
+			if strings.Contains(path, "fakecam") {
+				return nil // the independent simulator
+			}
+			// Exactly one call site: the guarded gate (buildGuarded).
+			if n := len(call.FindAll(data, -1)); n != 1 {
+				t.Errorf("sdcard.go has %d BuildControl calls, want 1 (buildGuarded)", n)
+			}
 			return nil
 		}
 		if call.Match(data) && !strings.Contains(path, "fakecam") {

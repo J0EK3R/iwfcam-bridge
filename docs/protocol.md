@@ -129,6 +129,9 @@ settings record (0x13 / 1, after every 0x13 command and after the login).
 | Flip / mirror (**toggles**) | 0x8 / 1, 0x8 / 2 | none; the state is not readable |
 | Brightness / contrast | 0x6 / v, 0x7 / v | none; the value 0..100 is the sub command itself |
 | Read power, Wi-Fi, device, settings | 0x22 / 0, 0xe / 2, 0x1a / 0, 0x13 / 1 | none |
+| SD card status / list | 0x0f / 0, 0x0f / 2 | none; see [sdcard.md](sdcard.md) |
+| SD record settings, format | 0x0f / 1 (120 bytes), 0x0f / 4 (none, sent twice) | see [sdcard.md](sdcard.md) |
+| Night-vision schedule | 0x13 / 2 | 40 bytes, see [sdcard.md](sdcard.md) |
 
 The camera has no setting for the resolution that has an effect, and the bridge never sends the sleep command (0x22 / 5).
 
@@ -152,8 +155,15 @@ can be read without a stream; **do not send it in the session that is streaming,
 | Power | 0x22 / 0 | u8 percent at 2, u16 millivolt at 4, u16 idle seconds at 6, u32 flags at 8 (bit 0 sleep mode enabled) |
 | Wi-Fi | 0xe / 2 | u32 bits at 0 (bit 0 connected), u32 entry count at 8, entries of 36 bytes from 12: signal percent at +0x22, connected flag (1) at +0x23. The first 32 bytes of an entry are a network name and are never read. |
 | Device | 0x1a / 0 | hardware version bytes at 0x3c, firmware version bytes at 0x40, each as a dotted quad |
-| Settings | 0x13 / 1 | u16 IR LEDs at 8 (non-zero = night vision on), u32 flags at 0xc (bit 0x10 set = status LED off) |
+| Settings | 0x13 / 1 | u16 IR LEDs at 8 (non-zero = night vision on), u32 flags at 0xc (bit 0x10 set = status LED off), u32 schedule mode at 0x14, three u32 schedule mask words at 0x18 (40 byte record) |
+| SD card | 0x0f / 0 | 120 byte record: recording status, record settings, capacity and free space in MiB; see [sdcard.md](sdcard.md) |
 | Battery push | 0xd / 9 | u32 report type at 8 (16), u32 at 0xc: percent in bits 0-7, charging in bit 8, u32 millivolt at 0x10 |
+
+### Control over reliable frames (type 3, subtype word 0x00030001)
+
+Replies that do not fit into one control record (the SD recordings list) are carried by type 3 records whose u32 at
+0x0c is `0x00030001`; each such frame is acknowledged by the low 16 bits of its packet id (u32 at 0x10). Layout and
+reassembly: [sdcard.md](sdcard.md).
 
 ### Video fragments (type 3, subtype 0)
 

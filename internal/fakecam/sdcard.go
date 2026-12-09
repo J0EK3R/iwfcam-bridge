@@ -1,0 +1,343 @@
+// This file is the SD-card and IR-schedule part of the fake camera. It models a
+// card (capacity, free space, recordings), the record settings of control class
+// 0x0f (sub 0 read, sub 1 write, sub 2 list, sub 4 format) and the IR schedule
+// words of the settings record (0x13/1 push, 0x13/2 write).
+//
+// Like the rest of the fake it does NOT import the protocol package: the record
+// layouts are written out independently from the documented description, so the
+// tests cross-check both sides. Behaviours that mimic the real camera:
+//   - sub 0 is answered by a type 1 record of 120 bytes AND an empty type 2
+//     acknowledgement (sent first, so a reader that takes the first record for
+//     the data fails);
+//   - the recordings list is sent as reliable (type 3) control frames, fragmented,
+//     and re-sent with a NEW packet id until the client acknowledges one;
+//   - a format wipes the card (Free == Size), optionally after a delay.
+//
+// Used by tests only.
+package fakecam
+
+import (
+	"encoding/binary"
+	"net"
+	"net/netip"
+	"time"
+)
+
+// SDFile is one recording of the fake card.
+type SDFile struct {
+	Name       string
+	Start, End uint32 // camera local wall clock as time_t
+	Size       uint32 // bytes
+}
+
+// SampleSDFiles returns the six 180 second clips of the documented sample list.
+func SampleSDFiles() []SDFile {
+	names := []string{
+		"2026-12-09_08-20-13.avi", "2026-12-09_08-23-14.avi", "2026-12-09_08-26-15.avi",
+		"2026-12-09_08-29-15.avi", "2026-12-09_08-32-15.avi", "2026-12-09_08-35-15.avi",
+	}
+	sizes := []uint32{45311, 45636, 44980, 45102, 45377, 45220}
+	files := make([]SDFile, len(names))
+	for i, n := range names {
+		start := uint32(1796804414 + 181*i)
+		files[i] = SDFile{Name: n, Start: start, End: start + 180, Size: sizes[i]}
+	}
+	return files
+}
+
+// SDSettings is the observable SD state (a copy).
+type SDSettings struct {
+	RecMode, RecLong uint32
+	Voice, Loop      bool
+	Schedule         [21]uint32 // record time-slot schedule, 7 days x 3 words
+	SizeMiB, FreeMiB int32
+	Files            int
+	FormatCount      int // how many format records were received
+	ListAckedIDs     int // distinct list packet ids the client acknowledged
+}
+
+// sdModel is the mutable card state (guarded by Cam.mu).
+type sdModel struct {
+	recStatus, recMode, recLong uint32
+	voice, loop                 bool
+	schedule                    [21]uint32
+	size, free                  int32
+	files                       []SDFile
+	pktBase                     uint32          // list packet ids are pktBase+n, n = 1, 2, ...
+	listIDs                     map[uint16]bool // low 16 bits of the list packet ids sent
+	acked                       map[uint16]bool // list ids the client acknowledged
+	formatCount                 int
+}
+
+// newSDModel builds the initial card from the config.
+func newSDModel(cfg Config) sdModel {
+	m := sdModel{
+		recMode: 2, recLong: 3, voice: true, loop: true,
+		size: 30434, free: 29315,
+		files:   cfg.SDFiles,
+		listIDs: map[uint16]bool{}, acked: map[uint16]bool{},
+	}
+	for i := range m.schedule {
+		m.schedule[i] = 0xffffffff
+	}
+	if cfg.SDSizeMiB != 0 {
+		m.size, m.free = cfg.SDSizeMiB, cfg.SDFreeMiB
+	}
+	if m.files == nil && !cfg.SDEmpty {
+		m.files = SampleSDFiles()
+	}
+	if cfg.NoCard { // a camera without a card reports 0 / 0 and lists nothing
+		m.size, m.free, m.files = 0, 0, nil
+	}
+	if cfg.SDRecording {
+		m.recStatus = 1
+	}
+	return m
+}
+
+// SDState returns a copy of the SD model.
+func (c *Cam) SDState() SDSettings {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	m := &c.sd
+	return SDSettings{
+		RecMode: m.recMode, RecLong: m.recLong, Voice: m.voice, Loop: m.loop, Schedule: m.schedule,
+		SizeMiB: m.size, FreeMiB: m.free, Files: len(m.files), FormatCount: m.formatCount, ListAckedIDs: len(m.acked),
+	}
+}
+
+// SetIRSchedule sets the camera's IR schedule (mode and the three mask words).
+func (c *Cam) SetIRSchedule(mode uint32, words [3]uint32) {
+	c.mu.Lock()
+	c.state.IRMode, c.state.IRWords = mode, words
+	c.mu.Unlock()
+}
+
+// sdConfigPayloadLocked builds the 120 byte struct: format 1, status, mode,
+// 640x480, clip minutes, audio, loop, schedule words, size and free (MiB).
+func (c *Cam) sdConfigPayloadLocked() []byte {
+	m := &c.sd
+	p := make([]byte, 120)
+	le := binary.LittleEndian
+	le.PutUint32(p[0x00:], 1)
+	le.PutUint32(p[0x04:], m.recStatus)
+	le.PutUint32(p[0x08:], m.recMode)
+	le.PutUint16(p[0x0c:], 640)
+	le.PutUint16(p[0x0e:], 480)
+	le.PutUint32(p[0x10:], m.recLong)
+	if m.voice {
+		p[0x14] = 1
+	}
+	if m.loop {
+		p[0x15] = 1
+	}
+	for i, w := range m.schedule {
+		le.PutUint32(p[0x1c+4*i:], w)
+	}
+	le.PutUint32(p[0x70:], uint32(m.size))
+	le.PutUint32(p[0x74:], uint32(m.free))
+	return p
+}
+
+// sendSDConfigLocked answers a read (or announces a change) like the real
+// camera: the empty type 2 acknowledgement first, then the type 1 record.
+func (c *Cam) sendSDConfigLocked(conn *net.UDPConn, dst netip.AddrPort) {
+	c.sendControlLocked(conn, dst, typeResponse, 0x0f, 0, nil)
+	c.sendControlLocked(conn, dst, typeControl, 0x0f, 0, c.sdConfigPayloadLocked())
+}
+
+// handleSDLocked executes class 0x0f. It returns false for other classes.
+// payload is the payload of the received record.
+func (c *Cam) handleSDLocked(conn *net.UDPConn, dst netip.AddrPort, class, sub uint32, payload []byte) bool {
+	if class != 0x0f {
+		return false
+	}
+	switch sub {
+	case 0:
+		c.sendSDConfigLocked(conn, dst)
+	case 1:
+		c.applySDWriteLocked(conn, dst, payload)
+	case 2:
+		c.startListLocked(conn, dst)
+	case 4:
+		c.startFormatLocked(conn, dst)
+	}
+	return true
+}
+
+// applySDWriteLocked applies the settings of a sub 1 write: mode, clip length,
+// audio, loop and the schedule words (the status fields are ignored, like the
+// camera does). With Revert the values are accepted but not applied.
+func (c *Cam) applySDWriteLocked(conn *net.UDPConn, dst netip.AddrPort, p []byte) {
+	if len(p) == 120 && !c.cfg.Revert && !c.cfg.NoAck {
+		le := binary.LittleEndian
+		m := &c.sd
+		m.recMode = le.Uint32(p[0x08:])
+		m.recLong = le.Uint32(p[0x10:])
+		m.voice, m.loop = p[0x14] != 0, p[0x15] != 0
+		for i := range m.schedule {
+			m.schedule[i] = le.Uint32(p[0x1c+4*i:])
+		}
+	}
+	if c.cfg.NoAck {
+		return
+	}
+	if !c.cfg.NoPush {
+		c.sendSDConfigLocked(conn, dst) // the camera re-sends sub 0 after a set
+	} else {
+		c.sendControlLocked(conn, dst, typeResponse, 0x0f, 0, nil)
+	}
+}
+
+// startFormatLocked wipes the card (Free = Size) after cfg.SDFormatDelay. A
+// format is ignored without a card. The second record of the documented pair
+// simply wipes again.
+func (c *Cam) startFormatLocked(conn *net.UDPConn, dst netip.AddrPort) {
+	c.sd.formatCount++
+	if c.sd.size <= 0 {
+		return
+	}
+	wipe := func() {
+		c.sd.free, c.sd.files = c.sd.size, nil
+	}
+	if c.cfg.SDFormatDelay <= 0 {
+		wipe()
+		return
+	}
+	if c.closed {
+		return
+	}
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
+		// Sleep in small steps so that Close is not held up by a long delay.
+		for waited := time.Duration(0); waited < c.cfg.SDFormatDelay; waited += 20 * time.Millisecond {
+			time.Sleep(20 * time.Millisecond)
+			c.mu.Lock()
+			closed := c.closed
+			c.mu.Unlock()
+			if closed {
+				return
+			}
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if !c.closed {
+			wipe()
+		}
+	}()
+}
+
+// listDatagramLocked builds the control datagram of the list reply: type 2,
+// class 0x0f, sub 2, payload length, flag, then 12 byte header + entries + 8
+// trailing pad bytes (as observed: length = count*108 + 0x14).
+func (c *Cam) listDatagramLocked() []byte {
+	files := c.sd.files
+	pl := make([]byte, 12, 12+108*len(files)+8)
+	binary.LittleEndian.PutUint32(pl[0:], uint32(len(files)))
+	binary.LittleEndian.PutUint32(pl[4:], 1) // tag
+	binary.LittleEndian.PutUint32(pl[8:], 1) // format
+	for _, f := range files {
+		e := make([]byte, 108)
+		copy(e, f.Name)
+		for k := 0x24; k < 0x48; k += 4 { // firmware-internal pointers, ignored by clients
+			binary.LittleEndian.PutUint32(e[k:], 0x20123450+uint32(k))
+		}
+		copy(e[0x48:], "1:/recdata.db")
+		binary.LittleEndian.PutUint32(e[0x60:], f.Start)
+		binary.LittleEndian.PutUint32(e[0x64:], f.End)
+		binary.LittleEndian.PutUint32(e[0x68:], f.Size)
+		pl = append(pl, e...)
+	}
+	pl = append(pl, make([]byte, 8)...)
+	dg := make([]byte, 0, 20+len(pl))
+	for _, v := range []uint32{2, 0x0f, 2, uint32(len(pl)), 0} {
+		dg = binary.LittleEndian.AppendUint32(dg, v)
+	}
+	return append(dg, pl...)
+}
+
+// reliableFrame builds one type 3 control-over-reliable frame. The fragment at
+// offset 0 carries the u32 datagram length prefix.
+func reliableFrame(pktid uint32, dglen int, last bool, fragoff int, data []byte) []byte {
+	b := make([]byte, 0, 28+len(data))
+	flag := uint32(0)
+	if last {
+		flag = 1
+	}
+	for _, v := range []uint32{2, 0x00030001, pktid, uint32(dglen), flag, uint32(fragoff)} {
+		b = binary.LittleEndian.AppendUint32(b, v)
+	}
+	if fragoff == 0 {
+		b = binary.LittleEndian.AppendUint32(b, uint32(dglen))
+	}
+	return record(3, append(b, data...))
+}
+
+// startListLocked answers a list request. Without a card only the empty
+// acknowledgement is sent. Otherwise a goroutine sends the datagram in
+// fragments and repeats it with a new packet id until the client acknowledged
+// one of the frames (at most 8 rounds).
+func (c *Cam) startListLocked(conn *net.UDPConn, dst netip.AddrPort) {
+	c.sendControlLocked(conn, dst, typeResponse, 0x0f, 2, nil)
+	if c.sd.size <= 0 || (len(c.sd.files) == 0 && c.cfg.SDEmpty) || c.silent || c.closed {
+		return
+	}
+	dg := c.listDatagramLocked()
+	c.wg.Add(1)
+	go c.sendListRounds(conn, dst, dg)
+}
+
+// sendListRounds transmits the datagram, each round with a fresh packet id.
+func (c *Cam) sendListRounds(conn *net.UDPConn, dst netip.AddrPort, dg []byte) {
+	defer c.wg.Done()
+	frag := c.cfg.SDFragmentBytes
+	if frag <= 0 {
+		frag = 600
+	}
+	for round := 0; round < 8; round++ {
+		c.mu.Lock()
+		if c.closed {
+			c.mu.Unlock()
+			return
+		}
+		c.sd.pktBase++
+		pktid := c.sd.pktBase
+		c.mu.Unlock()
+
+		var frames [][]byte
+		for off := 0; off < len(dg); off += frag {
+			end := min(off+frag, len(dg))
+			frames = append(frames, reliableFrame(pktid, len(dg), end == len(dg), off, dg[off:end]))
+		}
+		if c.cfg.SDDropFirstFragment && round == 0 && len(frames) > 1 {
+			frames = frames[:len(frames)-1] // a lost last fragment: the client must wait for the re-send
+		} else {
+			// Only a completely sent packet counts as acknowledged by the
+			// client's frame ACKs (the client acknowledges every frame it gets).
+			c.mu.Lock()
+			c.sd.listIDs[uint16(pktid)] = true
+			c.mu.Unlock()
+		}
+		for _, f := range frames {
+			c.write(conn, dst, f)
+			if c.cfg.SDDupFragments {
+				c.write(conn, dst, f) // same packet id twice: must be delivered once
+			}
+		}
+		time.Sleep(150 * time.Millisecond)
+		c.mu.Lock()
+		acked := c.sd.acked[uint16(pktid)]
+		c.mu.Unlock()
+		if acked {
+			return
+		}
+	}
+}
+
+// noteListAckLocked records an ACK item for a list packet id.
+func (c *Cam) noteListAckLocked(id uint16) {
+	if c.sd.listIDs[id] {
+		c.sd.acked[id] = true
+	}
+}

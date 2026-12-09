@@ -73,6 +73,15 @@ type Conn struct {
 	changed chan struct{}   // closed and replaced whenever a record arrives
 	readErr error           // fatal socket error of the reader
 
+	// Reader-goroutine state (touched only by readLoop): reassembly of control
+	// datagrams that arrive in reliable frames and their ACK counter.
+	reliable *reliableReasm
+	acks     uint8
+
+	// opMu serialises the multi-step operations (settings read-modify-write,
+	// format), so two of them never interleave their read and write.
+	opMu sync.Mutex
+
 	done      chan struct{}
 	wg        sync.WaitGroup
 	closeOnce sync.Once
@@ -86,7 +95,7 @@ func Open(ctx context.Context, cfg Config) (*Conn, error) {
 	if err != nil {
 		return nil, ignoreCancelErr(ctx, err)
 	}
-	c := &Conn{s: s, resendAfter: defaultResendAfter, changed: make(chan struct{}), done: make(chan struct{})}
+	c := &Conn{s: s, resendAfter: defaultResendAfter, changed: make(chan struct{}), done: make(chan struct{}), reliable: newReliableReasm()}
 	c.wg.Add(2)
 	go c.readLoop()
 	go c.heartbeatLoop()
@@ -121,7 +130,8 @@ func (c *Conn) Close() {
 	})
 }
 
-// readLoop stores every control record the camera sends; media is ignored.
+// readLoop stores every control record the camera sends, including control
+// datagrams carried by reliable frames; video and audio are ignored.
 func (c *Conn) readLoop() {
 	defer c.wg.Done()
 	buf := make([]byte, 65535)
@@ -144,12 +154,31 @@ func (c *Conn) readLoop() {
 			continue
 		}
 		for _, r := range SplitRecords(buf[:n]) {
-			if r.Type != RecordControl && r.Type != RecordControlResponse {
-				continue
+			switch r.Type {
+			case RecordControl, RecordControlResponse:
+				if rec, ok := parseControlRecord(r); ok {
+					c.add(rec)
+				}
+			case RecordMedia:
+				c.handleReliable(r.Raw) // other media (video, audio) is ignored
 			}
-			if rec, ok := parseControlRecord(r); ok {
-				c.add(rec)
-			}
+		}
+	}
+}
+
+// handleReliable acknowledges a control-over-reliable frame (always, also for
+// duplicates, so the camera stops re-sending) and stores the datagram it
+// completes. Other type 3 records are ignored.
+func (c *Conn) handleReliable(rec []byte) {
+	if !isReliableControl(rec) {
+		return
+	}
+	for _, ack := range BuildAck(c.s.id, &c.acks, []uint16{reliableAckID(rec)}) {
+		_ = c.s.send(ack)
+	}
+	if dg := c.reliable.Add(rec, time.Now()); dg != nil {
+		if cr, ok := parseControlDatagram(dg); ok {
+			c.add(cr)
 		}
 	}
 }
@@ -232,7 +261,7 @@ func (c *Conn) await(ctx context.Context, mark int, match func(ControlRecord) bo
 // WaitFor waits for a record of the given kind (an answer or a push) that
 // arrived after mark.
 func (c *Conn) WaitFor(ctx context.Context, kind ReadKind, mark int, wait time.Duration) (ControlRecord, error) {
-	rec, ok, err := c.await(ctx, mark, func(r ControlRecord) bool { return kind.Matches(r.Class, r.Sub) }, wait)
+	rec, ok, err := c.await(ctx, mark, kind.accepts, wait)
 	if err != nil {
 		return rec, err
 	}
@@ -251,7 +280,7 @@ func (c *Conn) Read(ctx context.Context, kind ReadKind, wait time.Duration) (Con
 		return ControlRecord{}, err
 	}
 	mark := c.Mark()
-	match := func(r ControlRecord) bool { return kind.Matches(r.Class, r.Sub) }
+	match := kind.accepts
 	for attempt := 0; ; attempt++ {
 		if err := c.s.send(req); err != nil {
 			return ControlRecord{}, err

@@ -2,11 +2,11 @@
 // vendor servers) and publishes its video and audio to go2rtc: go2rtc starts
 // the program with an exec: source and passes its RTSP URL as {output}.
 //
-// Subcommands: search, info, set, ota and fw (see docs/cli.md); without a subcommand the
+// Subcommands: search, info, set, ota, fw, sdcard and ir (see docs/cli.md); without a subcommand the
 // program streams as before.
 //
 // Exit codes: 0 clean stop / success, 1 runtime error, 2 configuration or login
-// error, 3 (set only) acknowledged but not confirmed by read-back.
+// error, 3 (set, sdcard, ir) acknowledged but not confirmed by read-back.
 // Logs go to stderr; stdout carries media only in "--output -" mode and the
 // results of the subcommands.
 package main

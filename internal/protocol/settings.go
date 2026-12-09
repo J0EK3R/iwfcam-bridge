@@ -23,6 +23,8 @@ const (
 	ReadDevice                           // 0x1a/0
 	ReadSettings                         // 0x13/1
 	ReadStreamParams                     // live request with mask 0, answered by 0/8
+	ReadSDConfig                         // 0x0f/0, answered by a type 1 record of 120 bytes
+	ReadSDFiles                          // 0x0f/2, answered by a reliable control datagram
 	PushBattery                          // 0xd/9, sent by the camera only, cannot be requested
 )
 
@@ -41,6 +43,10 @@ func (k ReadKind) String() string {
 		return "stream-params"
 	case PushBattery:
 		return "battery"
+	case ReadSDConfig:
+		return "sd-config"
+	case ReadSDFiles:
+		return "sd-files"
 	}
 	return fmt.Sprintf("read(%d)", int(k))
 }
@@ -61,8 +67,26 @@ func (k ReadKind) Matches(class, sub uint32) bool {
 		return IsStreamParams(class, sub)
 	case PushBattery:
 		return class == classBattery && sub == subBattery
+	case ReadSDConfig:
+		return class == classSD && sub == subSDRead
+	case ReadSDFiles:
+		return class == classSD && sub == subSDList
 	}
 	return false
+}
+
+// accepts reports whether a received control record answers this kind. It is
+// Matches plus one rule: the SD kinds need a payload, because the camera also
+// sends an EMPTY type 2 acknowledgement for the same class and sub, and that
+// acknowledgement must never be mistaken for the data.
+func (k ReadKind) accepts(r ControlRecord) bool {
+	if !k.Matches(r.Class, r.Sub) {
+		return false
+	}
+	if k == ReadSDConfig || k == ReadSDFiles {
+		return len(r.Payload) > 0
+	}
+	return true
 }
 
 // ErrNotAllowed is returned for a command that is not on the allow-list.
@@ -81,6 +105,10 @@ func buildRead(session uint32, k ReadKind) ([]byte, error) {
 		return BuildControl(session, classSettings, subSettings, nil), nil
 	case ReadStreamParams:
 		return BuildLive(session, 0), nil // mask 0 only reads the parameters
+	case ReadSDConfig:
+		return buildGuarded(session, classSD, subSDRead, nil, false)
+	case ReadSDFiles:
+		return buildGuarded(session, classSD, subSDList, nil, false)
 	}
 	return nil, fmt.Errorf("%w: read %v", ErrNotAllowed, k)
 }

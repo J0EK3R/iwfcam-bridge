@@ -1,0 +1,277 @@
+// Tests of the sdcard and ir subcommands against the fake camera: output
+// shapes, exit codes, flag validation before connecting, and the format safety
+// gates (no packet without confirmation).
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"iwfcam-bridge/internal/fakecam"
+)
+
+// subcli runs "<cmd> <action> ..." (sdcard / ir): the common flags that point at
+// the fake are inserted after the action word.
+func subcli(t *testing.T, cam *fakecam.Cam, args ...string) (int, string, string) {
+	t.Helper()
+	full := append([]string(nil), args[:min(len(args), 2)]...)
+	full = append(full, "--search-port", strconv.Itoa(cam.SearchPort()), "--info-port", strconv.Itoa(cam.InfoPort()),
+		"--broadcast", "127.0.0.1", "--search-timeout", "2s")
+	if len(args) > 2 {
+		full = append(full, args[2:]...)
+	}
+	var out, errb bytes.Buffer
+	code := run(context.Background(), full, env(map[string]string{"IWFCAM_PASSWORD": "8888"}), &out, &errb)
+	return code, out.String(), errb.String()
+}
+
+// sdSent counts the received 0x0f records with the given sub.
+func sdSent(cam *fakecam.Cam, class, sub uint32) int {
+	n := 0
+	for _, c := range cam.Received() {
+		if c.Class == class && c.Sub == sub {
+			n++
+		}
+	}
+	return n
+}
+
+func TestSDStatusText(t *testing.T) {
+	cam := newFake(t, fakecam.Config{SDRecording: true})
+	code, out, errs := subcli(t, cam, "sdcard", "status", "--ip", "127.0.0.1")
+	want := `card:         present, 30434 MiB total, 29315 MiB free, 1119 MiB used
+recording:    yes
+rec mode:     schedule
+resolution:   640x480
+clip length:  3 min
+record audio: yes
+loop:         yes
+`
+	if code != 0 || out != want {
+		t.Errorf("code %d err %q out:\n%s", code, errs, out)
+	}
+}
+
+func TestSDStatusJSONAndNoCard(t *testing.T) {
+	cam := newFake(t, fakecam.Config{NoCard: true})
+	code, out, _ := subcli(t, cam, "sdcard", "status", "--ip", "127.0.0.1", "--json")
+	var got sdStatus
+	if err := json.Unmarshal([]byte(out), &got); err != nil || code != 0 {
+		t.Fatalf("%v %q", err, out)
+	}
+	if got.CardPresent || got.TotalMiB != 0 || got.FreeMiB != 0 || got.RecMode != "schedule" || got.ClipMinutes != 3 || got.Width != 640 {
+		t.Errorf("%+v", got)
+	}
+	_, text, _ := subcli(t, cam, "sdcard", "status", "--ip", "127.0.0.1")
+	if !strings.HasPrefix(text, "card:         none\n") {
+		t.Errorf("text %q", text)
+	}
+}
+
+func TestSDListJSONAndText(t *testing.T) {
+	cam := newFake(t, fakecam.Config{SDFragmentBytes: 300})
+	code, out, errs := subcli(t, cam, "sdcard", "list", "--ip", "127.0.0.1", "--json")
+	var got sdListOut
+	if err := json.Unmarshal([]byte(out), &got); err != nil || code != 0 {
+		t.Fatalf("%v code %d %q %q", err, code, out, errs)
+	}
+	if got.Count != 6 || got.Declared != 6 || got.Files[0].Name != "2026-12-09_08-20-13.avi" || got.Files[0].Start != "2026-12-09T08:20:14" ||
+		got.Files[0].DurationSeconds != 180 || got.Files[0].SizeBytes != 45311 {
+		t.Errorf("%+v", got)
+	}
+	code, out, _ = subcli(t, cam, "sdcard", "list", "--ip", "127.0.0.1")
+	if code != 0 || !strings.Contains(out, "2026-12-09_08-35-15.avi") || !strings.Contains(out, "6 recording(s)") {
+		t.Errorf("text:\n%s", out)
+	}
+}
+
+func TestSDListEmptyCardIsNotAnError(t *testing.T) {
+	cam := newFake(t, fakecam.Config{SDEmpty: true})
+	code, out, _ := subcli(t, cam, "sdcard", "list", "--ip", "127.0.0.1", "--json", "--timeout", "700ms")
+	if code != 0 || !strings.Contains(out, `"count":0`) || !strings.Contains(out, `"files":[]`) {
+		t.Errorf("code %d %q", code, out)
+	}
+}
+
+func TestSDFormatRefusedWithoutConfirmSendsNothing(t *testing.T) {
+	cam := newFake(t, fakecam.Config{})
+	code, _, errs := subcli(t, cam, "sdcard", "format", "--ip", "127.0.0.1", "--yes")
+	if code != exitConfig || !strings.Contains(errs, "--confirm-erase") {
+		t.Errorf("code %d %q", code, errs)
+	}
+	if len(cam.Received()) != 0 || cam.SDState().FormatCount != 0 {
+		t.Errorf("packets were sent: %v", cam.Received())
+	}
+}
+
+func TestSDFormatPromptDeclinedSendsNoFormat(t *testing.T) {
+	cam := newFake(t, fakecam.Config{})
+	old := confirmInput
+	t.Cleanup(func() { confirmInput = old })
+	confirmInput = strings.NewReader("yes\n") // "yes" is not the word
+	code, out, errs := subcli(t, cam, "sdcard", "format", "--ip", "127.0.0.1", "--confirm-erase")
+	if code != exitRuntime || !strings.Contains(errs, "aborted") || !strings.Contains(out, "Type ERASE") {
+		t.Errorf("code %d out %q err %q", code, out, errs)
+	}
+	if cam.SDState().FormatCount != 0 {
+		t.Error("format sent after a declined prompt")
+	}
+}
+
+func TestSDFormatTypedConfirmationAndYes(t *testing.T) {
+	old := confirmInput
+	t.Cleanup(func() { confirmInput = old })
+	cam := newFake(t, fakecam.Config{})
+	confirmInput = strings.NewReader("ERASE\n")
+	code, out, errs := subcli(t, cam, "sdcard", "format", "--ip", "127.0.0.1", "--confirm-erase", "--timeout", "5s")
+	if code != 0 || !strings.Contains(out, "1119 MiB used of 30434 MiB") || !strings.Contains(out, "after:  0 MiB used") {
+		t.Fatalf("code %d out %q err %q", code, out, errs)
+	}
+	if st := cam.SDState(); st.FormatCount != 2 || st.FreeMiB != st.SizeMiB || st.Files != 0 {
+		t.Errorf("camera %+v", st)
+	}
+	cam2 := newFake(t, fakecam.Config{})
+	code, out, _ = subcli(t, cam2, "sdcard", "format", "--ip", "127.0.0.1", "--confirm-erase", "--yes", "--json", "--timeout", "5s")
+	var got sdFormatOut
+	if err := json.Unmarshal([]byte(out), &got); err != nil || code != 0 || !got.Verified || got.After.UsedMiB != 0 || got.Before.UsedMiB != 1119 {
+		t.Errorf("code %d %v %+v", code, err, got)
+	}
+}
+
+func TestSDFormatNoCardRefuses(t *testing.T) {
+	cam := newFake(t, fakecam.Config{NoCard: true})
+	code, _, errs := subcli(t, cam, "sdcard", "format", "--ip", "127.0.0.1", "--confirm-erase", "--yes")
+	if code != exitConfig || !strings.Contains(errs, "no SD card") || cam.SDState().FormatCount != 0 {
+		t.Errorf("code %d %q", code, errs)
+	}
+}
+
+func TestSDFormatNotVerifiedExit3(t *testing.T) {
+	cam := newFake(t, fakecam.Config{SDFormatDelay: time.Minute})
+	code, _, errs := subcli(t, cam, "sdcard", "format", "--ip", "127.0.0.1", "--confirm-erase", "--yes", "--timeout", "700ms")
+	if code != exitUnconfirmed || !strings.Contains(errs, "not confirmed") {
+		t.Errorf("code %d %q", code, errs)
+	}
+}
+
+func TestSDConfigWritesAndVerifies(t *testing.T) {
+	cam := newFake(t, fakecam.Config{})
+	code, out, errs := subcli(t, cam, "sdcard", "config", "--ip", "127.0.0.1", "--rec-mode", "event", "--record-audio", "off", "--clip-minutes", "5", "--json")
+	var got sdConfigOut
+	if err := json.Unmarshal([]byte(out), &got); err != nil || code != 0 {
+		t.Fatalf("code %d %v %q %q", code, err, out, errs)
+	}
+	if !got.Acked || got.Confirmed == nil || !*got.Confirmed || got.Observed.RecMode != "event" || got.Observed.ClipMinutes != 5 || got.Observed.RecordAudio {
+		t.Errorf("%+v", got)
+	}
+	if st := cam.SDState(); st.RecMode != 1 || st.RecLong != 5 || st.Voice || !st.Loop {
+		t.Errorf("camera %+v", st)
+	}
+}
+
+func TestSDConfigRevertExit3(t *testing.T) {
+	cam := newFake(t, fakecam.Config{Revert: true})
+	code, out, errs := subcli(t, cam, "sdcard", "config", "--ip", "127.0.0.1", "--loop", "off")
+	if code != exitUnconfirmed || !strings.Contains(out, "NOT confirmed") || errs == "" {
+		t.Errorf("code %d %q %q", code, out, errs)
+	}
+}
+
+func TestSDConfigNoVerify(t *testing.T) {
+	cam := newFake(t, fakecam.Config{Revert: true})
+	code, out, _ := subcli(t, cam, "sdcard", "config", "--ip", "127.0.0.1", "--loop", "off", "--no-verify")
+	if code != 0 || !strings.Contains(out, "not verified") {
+		t.Errorf("code %d %q", code, out)
+	}
+}
+
+func TestSDConfigValidatesBeforeConnecting(t *testing.T) {
+	cam := newFake(t, fakecam.Config{})
+	for _, args := range [][]string{
+		{},
+		{"--clip-minutes", "31"},
+		{"--clip-minutes", "-2"},
+		{"--rec-mode", "always"},
+		{"--loop", "maybe"},
+	} {
+		code, _, errs := subcli(t, cam, append([]string{"sdcard", "config", "--ip", "127.0.0.1"}, args...)...)
+		if code != exitConfig || errs == "" {
+			t.Errorf("%v: code %d %q", args, code, errs)
+		}
+	}
+	if len(cam.Received()) != 0 {
+		t.Errorf("invalid input reached the camera: %v", cam.Received())
+	}
+}
+
+func TestSDActionErrors(t *testing.T) {
+	cam := newFake(t, fakecam.Config{})
+	for _, args := range [][]string{{"sdcard"}, {"sdcard", "wipe", "--ip", "127.0.0.1"}, {"ir"}, {"ir", "x"}} {
+		if code, _, _ := subcli(t, cam, args...); code != exitConfig {
+			t.Errorf("%v: code %d", args, code)
+		}
+	}
+}
+
+func TestIRShow(t *testing.T) {
+	cam := newFake(t, fakecam.Config{})
+	code, out, _ := subcli(t, cam, "ir", "show", "--ip", "127.0.0.1")
+	want := "night vision schedule: IR LED on 19:15-05:15\nmode:                  2\nslot words:            0x001fffff 0x00000000 0xffffe000\n"
+	if code != 0 || out != want {
+		t.Errorf("code %d\n%s", code, out)
+	}
+	_, out, _ = subcli(t, cam, "ir", "show", "--ip", "127.0.0.1", "--json")
+	var got irOut
+	if err := json.Unmarshal([]byte(out), &got); err != nil || !got.Enabled || *got.OnTime != "19:15" || *got.OffTime != "05:15" || got.SlotWords[2] != "0xffffe000" || got.Text != "19:15-05:15" {
+		t.Errorf("%v %+v", err, got)
+	}
+	cam.SetIRSchedule(0, [3]uint32{})
+	_, out, _ = subcli(t, cam, "ir", "show", "--ip", "127.0.0.1")
+	if !strings.HasPrefix(out, "night vision schedule: off") {
+		t.Errorf("%q", out)
+	}
+}
+
+func TestIRSetAndDisable(t *testing.T) {
+	cam := newFake(t, fakecam.Config{})
+	code, out, errs := subcli(t, cam, "ir", "set", "--ip", "127.0.0.1", "--on", "21:30", "--off", "06:00", "--json")
+	var got irSetOut
+	if err := json.Unmarshal([]byte(out), &got); err != nil || code != 0 || got.Confirmed == nil || !*got.Confirmed || got.Observed.Text != "21:30-06:00" {
+		t.Fatalf("code %d %v %q %q", code, err, out, errs)
+	}
+	if st := cam.State(); st.IRMode != 2 || st.IRWords == [3]uint32{} {
+		t.Errorf("camera %+v", st)
+	}
+	code, out, _ = subcli(t, cam, "ir", "set", "--ip", "127.0.0.1", "--disable")
+	if code != 0 || !strings.HasPrefix(out, "night vision schedule: off") || cam.State().IRMode != 0 {
+		t.Errorf("code %d %q", code, out)
+	}
+}
+
+func TestIRSetValidationAndRevert(t *testing.T) {
+	cam := newFake(t, fakecam.Config{})
+	for _, args := range [][]string{
+		{}, {"--on", "19:15"}, {"--on", "19:10", "--off", "05:15"}, {"--on", "19:15", "--off", "19:15"},
+		{"--on", "25:00", "--off", "01:00"}, {"--disable", "--on", "19:15", "--off", "05:15"}, {"--on", "x", "--off", "01:00"},
+	} {
+		if code, _, errs := subcli(t, cam, append([]string{"ir", "set", "--ip", "127.0.0.1"}, args...)...); code != exitConfig || errs == "" {
+			t.Errorf("%v: code %d %q", args, code, errs)
+		}
+	}
+	if len(cam.Received()) != 0 {
+		t.Errorf("invalid input reached the camera: %v", cam.Received())
+	}
+	rev := newFake(t, fakecam.Config{Revert: true})
+	if code, _, _ := subcli(t, rev, "ir", "set", "--ip", "127.0.0.1", "--on", "20:00", "--off", "05:00"); code != exitUnconfirmed {
+		t.Errorf("revert: code %d", code)
+	}
+	noack := newFake(t, fakecam.Config{NoAck: true})
+	if code, _, _ := subcli(t, noack, "ir", "set", "--ip", "127.0.0.1", "--on", "20:00", "--off", "05:00", "--timeout", "600ms"); code != exitRuntime {
+		t.Errorf("no ack: code %d", code)
+	}
+}

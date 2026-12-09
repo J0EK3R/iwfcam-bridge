@@ -1,6 +1,6 @@
 # Command line
 
-`iwfcam-bridge` has five modes in one binary:
+`iwfcam-bridge` has several modes in one binary:
 
 | Mode | Call | Purpose |
 | --- | --- | --- |
@@ -10,6 +10,8 @@
 | `set` | `iwfcam-bridge set --ip <camera> ...` | Change night vision, status LED, brightness, contrast, flip, mirror. |
 | `ota` | `iwfcam-bridge ota --ip <camera> --file <path>` | Trigger a firmware OTA. **Simulation only, see [ota.md](ota.md) - verified against the fakecam simulator, unvalidated on real hardware.** |
 | `fw` | `iwfcam-bridge fw check\|fetch\|update\|restore --ip <camera>` | Installed vs latest official firmware; install or restore stock firmware. **Simulation only, see [firmware-update.md](firmware-update.md).** |
+| `sdcard` | `iwfcam-bridge sdcard status\|list\|format\|config --ip <camera>` | SD card status, recordings, guarded format, record settings. See [sdcard.md](sdcard.md). |
+| `ir` | `iwfcam-bridge ir show\|set --ip <camera>` | Night-vision (IR LED) schedule. See [sdcard.md](sdcard.md). |
 
 A first argument that is not a flag and not one of these words is an error (exit code 2). Results go to stdout,
 logs to stderr. The stream options are described in [go2rtc.md](go2rtc.md).
@@ -36,7 +38,7 @@ the session slot (the camera has 8 slots).
 | 0 | Success. |
 | 1 | Runtime error: camera not found, no answer, a command was not acknowledged. |
 | 2 | Usage or configuration error, rejected password. Nothing was sent. |
-| 3 | `set` only: the camera acknowledged, but the read-back shows another value. |
+| 3 | `set`, `sdcard config`, `sdcard format`, `ir set`: the camera acknowledged, but the read-back shows another value (format: the card did not report all space free). |
 
 ## search
 
@@ -155,8 +157,23 @@ firmware url: http://192.0.2.5:54321/firmware.bin
 trigger acked: true
 ```
 
+## sdcard and ir
+
+All actions take the common options and `--json` (one JSON object) and `--timeout`. Details and protocol facts: [sdcard.md](sdcard.md).
+
+| Call | What it does |
+| --- | --- |
+| `sdcard status` | Card present, total / free / used in **MiB**, recording state, record mode (`off`, `event`, `schedule`), resolution, clip length in minutes, record audio, loop. |
+| `sdcard list` | Recordings: name, start, end (camera local time, no time zone), duration, size in bytes. Default timeout 8 s. |
+| `sdcard format --confirm-erase [--yes]` | **ERASES the card.** Without `--confirm-erase` nothing is sent (exit 2). Asks to type `ERASE` unless `--yes`. Refuses without a card. Exit 3 if the card does not report all space free within `--timeout` (15 s). |
+| `sdcard config [--rec-mode off\|event\|schedule] [--record-audio on\|off] [--loop on\|off] [--clip-minutes 1..30] [--no-verify]` | Change record settings (at least one flag). Read-modify-write with read-back. **Derived from static analysis, not verified on hardware.** |
+| `ir show` | The schedule: `19:15-05:15` or `off`, mode, the three slot words. |
+| `ir set (--on HH:MM --off HH:MM \| --disable) [--no-verify]` | Set the daily IR LED window (15 minute grid; `--off` earlier than `--on` means the next morning) or clear it. Read-modify-write with read-back. **Derived from static analysis, not verified on hardware.** |
+
 ## Safety
 
+- The commands of `sdcard` and `ir` are the only way to send 0x0f/1, 0x0f/4 and 0x13/2; the format additionally needs
+  an explicit confirmation (see [sdcard.md](sdcard.md)).
 - Only the commands in the allow-list of `set` can be built: night vision (0x13 / 3, 4), status LED (0x13 / 5), flip and
   mirror (0x8 / 1, 2), brightness (0x6 / value), contrast (0x7 / value). Everything else, in particular the sleep
   command (0x22 / 5), is refused before a packet is built; a test enumerates all class and sub combinations.

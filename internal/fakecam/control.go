@@ -51,6 +51,14 @@ func (c *Cam) handleSettingLocked(conn *net.UDPConn, dst netip.AddrPort, class, 
 		if apply {
 			c.state.IR = sub == 3
 		}
+	case class == 0x13 && sub == 2:
+		// IR schedule write (40 byte record): mode at 0x14, mask words at 0x18.
+		if p := c.lastPayloadLocked(); apply && len(p) == 40 {
+			c.state.IRMode = binary.LittleEndian.Uint32(p[0x14:])
+			for i := range c.state.IRWords {
+				c.state.IRWords[i] = binary.LittleEndian.Uint32(p[0x18+4*i:])
+			}
+		}
 	case class == 0x13 && sub == 5:
 		if apply {
 			// The LED value travels in the payload (VV at byte 2); read from the
@@ -111,10 +119,15 @@ func (c *Cam) streamParamsLocked(mask uint32) []byte {
 	return p
 }
 
-// settingsPayloadLocked builds the settings record: IR LED at 8, IR cut at 0xa,
-// flags at 0xc (bit 0x10 set = status LED off).
+// settingsPayloadLocked builds the 40 byte settings record: IR LED at 8, IR cut
+// at 0xa, flags at 0xc (bit 0x10 set = status LED off), IR schedule mode at 0x14
+// and the three mask words at 0x18.
 func (c *Cam) settingsPayloadLocked() []byte {
-	p := make([]byte, 24)
+	p := make([]byte, 40)
+	binary.LittleEndian.PutUint32(p[0x14:], c.state.IRMode)
+	for i, w := range c.state.IRWords {
+		binary.LittleEndian.PutUint32(p[0x18+4*i:], w)
+	}
 	if c.state.IR {
 		binary.LittleEndian.PutUint16(p[8:], 1)
 	}

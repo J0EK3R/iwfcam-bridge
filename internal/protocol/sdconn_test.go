@@ -1,0 +1,240 @@
+// Integration tests of the SD-card and IR-schedule Conn operations against the
+// fake camera: status, multi-fragment list with ACK and dedupe, guarded format,
+// read-modify-write with read-back verification and its failure modes.
+package protocol_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"iwfcam-bridge/internal/fakecam"
+	"iwfcam-bridge/internal/protocol"
+)
+
+// sdCount returns how many received records have the given class and sub.
+func sdCount(cam *fakecam.Cam, class, sub uint32) int {
+	n := 0
+	for _, c := range cam.Received() {
+		if c.Class == class && c.Sub == sub {
+			n++
+		}
+	}
+	return n
+}
+
+func sdCam(t *testing.T, cfg fakecam.Config) (*fakecam.Cam, *protocol.Conn) {
+	cfg.Password, cfg.AcceptHashed = "8888", true
+	cam := newCam(t, cfg)
+	c := openConn(t, cam)
+	t.Cleanup(c.Close)
+	return cam, c
+}
+
+// TestReadSDConfigSkipsEmptyAck: the fake sends the empty type 2 ACK first; the
+// 120 byte struct must still be what is returned.
+func TestReadSDConfigSkipsEmptyAck(t *testing.T) {
+	_, c := sdCam(t, fakecam.Config{SDRecording: true})
+	cfg, err := c.ReadSDConfig(context.Background(), 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.TotalMiB() != 30434 || cfg.FreeMiB() != 29315 || !cfg.Recording() || cfg.RecLong != 3 || cfg.RecMode != 2 {
+		t.Errorf("config %+v", cfg)
+	}
+}
+
+func TestReadSDConfigNoCard(t *testing.T) {
+	_, c := sdCam(t, fakecam.Config{NoCard: true})
+	cfg, err := c.ReadSDConfig(context.Background(), 2*time.Second)
+	if err != nil || cfg.CardPresent() || cfg.TotalMiB() != 0 {
+		t.Errorf("%v %+v", err, cfg)
+	}
+}
+
+func TestListSDFilesMultiFragmentAcked(t *testing.T) {
+	cam, c := sdCam(t, fakecam.Config{SDFragmentBytes: 300, SDDupFragments: true})
+	list, err := c.ListSDFiles(context.Background(), 4*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Files) != 6 || list.Declared != 6 || list.Files[0].Name != "2026-12-09_08-20-13.avi" || list.Files[5].Size != 45220 {
+		t.Errorf("list %+v", list)
+	}
+	waitFor(t, "list ACK", func() bool { return cam.SDState().ListAckedIDs >= 1 })
+}
+
+func TestListSDFilesSurvivesLostFragment(t *testing.T) {
+	cam, c := sdCam(t, fakecam.Config{SDDropFirstFragment: true})
+	list, err := c.ListSDFiles(context.Background(), 5*time.Second)
+	if err != nil || len(list.Files) != 6 {
+		t.Fatalf("%v %+v", err, list)
+	}
+	waitFor(t, "ack of the re-sent list", func() bool { return cam.SDState().ListAckedIDs >= 1 })
+}
+
+func TestListSDFilesEmptyAndNoCard(t *testing.T) {
+	for name, cfg := range map[string]fakecam.Config{"no card": {NoCard: true}, "empty card": {SDEmpty: true}} {
+		_, c := sdCam(t, cfg)
+		list, err := c.ListSDFiles(context.Background(), 700*time.Millisecond)
+		if err != nil || len(list.Files) != 0 {
+			t.Errorf("%s: %v %+v", name, err, list)
+		}
+	}
+}
+
+func TestListSDFilesSilentCamera(t *testing.T) {
+	cam, c := sdCam(t, fakecam.Config{})
+	cam.SetSilent(true)
+	if _, err := c.ListSDFiles(context.Background(), 600*time.Millisecond); !errors.Is(err, protocol.ErrNoAnswer) {
+		t.Errorf("silent camera: %v", err)
+	}
+}
+
+func TestFormatWithoutConfirmSendsNothing(t *testing.T) {
+	cam, c := sdCam(t, fakecam.Config{})
+	before := len(cam.Received())
+	if _, _, err := c.FormatSD(context.Background(), protocol.FormatOptions{}); !errors.Is(err, protocol.ErrNotConfirmed) {
+		t.Fatalf("err %v", err)
+	}
+	if got := len(cam.Received()); got != before {
+		t.Errorf("%d records sent without confirmation", got-before)
+	}
+}
+
+func TestFormatRefusesWithoutCard(t *testing.T) {
+	cam, c := sdCam(t, fakecam.Config{NoCard: true})
+	_, _, err := c.FormatSD(context.Background(), protocol.FormatOptions{ConfirmErase: true})
+	if !errors.Is(err, protocol.ErrNoCard) {
+		t.Fatalf("err %v", err)
+	}
+	if sdCount(cam, 0x0f, 4) != 0 {
+		t.Error("format record sent without a card")
+	}
+}
+
+func TestFormatSendsTwiceAndVerifies(t *testing.T) {
+	cam, c := sdCam(t, fakecam.Config{SDFormatDelay: 400 * time.Millisecond})
+	before, after, err := c.FormatSD(context.Background(), protocol.FormatOptions{ConfirmErase: true, PollInterval: 100 * time.Millisecond, PollTimeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.UsedMiB() != 1119 || after.FreeMiB() != after.TotalMiB() || after.TotalMiB() != 30434 {
+		t.Errorf("before %+v after %+v", before, after)
+	}
+	if n := sdCount(cam, 0x0f, 4); n != 2 {
+		t.Errorf("%d format records, want exactly 2", n)
+	}
+	if cam.SDState().Files != 0 {
+		t.Error("recordings survived the format")
+	}
+}
+
+func TestFormatNotVerified(t *testing.T) {
+	// A camera that never frees the space (delay longer than the polling).
+	_, c := sdCam(t, fakecam.Config{SDFormatDelay: time.Minute})
+	_, _, err := c.FormatSD(context.Background(), protocol.FormatOptions{ConfirmErase: true, PollInterval: 50 * time.Millisecond, PollTimeout: 400 * time.Millisecond})
+	if !errors.Is(err, protocol.ErrFormatNotVerified) {
+		t.Errorf("err %v", err)
+	}
+}
+
+func TestSetSDConfigReadModifyWriteKeepsSchedule(t *testing.T) {
+	cam, c := sdCam(t, fakecam.Config{})
+	got, err := c.SetSDConfig(context.Background(), protocol.SDMutation{Voice: ptrBool(false), ClipMinutes: ptrU32(10)}, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := cam.SDState()
+	if got.Voice || got.RecLong != 10 || st.Voice || st.RecLong != 10 || !st.Loop || st.RecMode != 2 {
+		t.Errorf("observed %+v camera %+v", got, st)
+	}
+	for _, w := range st.Schedule {
+		if w != 0xffffffff {
+			t.Fatalf("schedule words were altered: %x", st.Schedule)
+		}
+	}
+	if n := sdCount(cam, 0x0f, 1); n != 1 {
+		t.Errorf("%d writes, want 1", n)
+	}
+}
+
+func TestSetSDConfigNotConfirmedWhenCameraReverts(t *testing.T) {
+	_, c := sdCam(t, fakecam.Config{Revert: true})
+	got, err := c.SetSDConfig(context.Background(), protocol.SDMutation{Loop: ptrBool(false)}, 2*time.Second)
+	if !errors.Is(err, protocol.ErrNotConfirmed) || !got.Loop {
+		t.Errorf("err %v observed %+v", err, got)
+	}
+}
+
+func TestSetSDConfigNotAckedAndResentOnce(t *testing.T) {
+	cam, c := sdCam(t, fakecam.Config{NoAck: true})
+	_, err := c.SetSDConfig(context.Background(), protocol.SDMutation{Loop: ptrBool(false)}, 700*time.Millisecond)
+	if err == nil {
+		t.Fatal("unacknowledged write reported success")
+	}
+	if n := sdCount(cam, 0x0f, 1); n != 2 {
+		t.Errorf("%d writes, want 2 (one resend)", n)
+	}
+}
+
+func TestSetSDConfigRefusesBadValuesAndNoCard(t *testing.T) {
+	cam, c := sdCam(t, fakecam.Config{})
+	if _, err := c.SetSDConfig(context.Background(), protocol.SDMutation{ClipMinutes: ptrU32(99)}, time.Second); !errors.Is(err, protocol.ErrBadValue) {
+		t.Errorf("clip 99: %v", err)
+	}
+	if _, err := c.SetSDConfig(context.Background(), protocol.SDMutation{}, time.Second); !errors.Is(err, protocol.ErrBadValue) {
+		t.Errorf("empty mutation: %v", err)
+	}
+	if sdCount(cam, 0x0f, 1) != 0 {
+		t.Error("invalid input reached the camera")
+	}
+}
+
+func TestReadAndSetIRSchedule(t *testing.T) {
+	cam, c := sdCam(t, fakecam.Config{})
+	s, err := c.ReadIRSchedule(context.Background(), 2*time.Second)
+	if err != nil || s.Text() != "19:15-05:15" || s.Mode != 2 {
+		t.Fatalf("%v %+v", err, s)
+	}
+	got, err := c.SetIRSchedule(context.Background(), protocol.IRChange{OnMin: 22 * 60, OffMin: 6*60 + 30}, 2*time.Second)
+	if err != nil || got.Text() != "22:00-06:30" {
+		t.Fatalf("%v %+v", err, got)
+	}
+	if st := cam.State(); st.IRMode != 2 || st.IRWords != got.Words {
+		t.Errorf("camera state %+v", st)
+	}
+	off, err := c.SetIRSchedule(context.Background(), protocol.IRChange{Disable: true}, 2*time.Second)
+	if err != nil || off.Mode != 0 || off.Words != [3]uint32{} || off.Text() != "off" {
+		t.Errorf("disable: %v %+v", err, off)
+	}
+}
+
+func TestSetIRScheduleNotConfirmedAndInvalid(t *testing.T) {
+	cam, c := sdCam(t, fakecam.Config{Revert: true})
+	if _, err := c.SetIRSchedule(context.Background(), protocol.IRChange{OnMin: 60, OffMin: 120}, 2*time.Second); !errors.Is(err, protocol.ErrNotConfirmed) {
+		t.Errorf("revert: %v", err)
+	}
+	n := sdCount(cam, 0x13, 2)
+	if _, err := c.SetIRSchedule(context.Background(), protocol.IRChange{OnMin: 61, OffMin: 120}, 2*time.Second); !errors.Is(err, protocol.ErrBadValue) {
+		t.Errorf("off-grid: %v", err)
+	}
+	if sdCount(cam, 0x13, 2) != n {
+		t.Error("invalid schedule reached the camera")
+	}
+}
+
+func TestSetIRScheduleNoAck(t *testing.T) {
+	cam, c := sdCam(t, fakecam.Config{NoAck: true})
+	_, err := c.SetIRSchedule(context.Background(), protocol.IRChange{OnMin: 60, OffMin: 120}, 600*time.Millisecond)
+	if !errors.Is(err, protocol.ErrNotAcked) {
+		t.Errorf("err %v", err)
+	}
+	if n := sdCount(cam, 0x13, 2); n != 2 {
+		t.Errorf("%d writes, want 2", n)
+	}
+}
+
+func ptrBool(v bool) *bool    { return &v }
+func ptrU32(v uint32) *uint32 { return &v }

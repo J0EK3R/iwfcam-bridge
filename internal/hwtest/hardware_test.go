@@ -459,3 +459,37 @@ func lastLine(s string) string {
 	lines := strings.Split(strings.TrimSpace(s), "\n")
 	return lines[len(lines)-1]
 }
+
+// TestSDReadOnly checks the read-only SD-card and IR-schedule commands against
+// the first camera: status, recordings list and the schedule. It never writes
+// (no format, no config, no schedule change); those commands are not run by this
+// test on purpose.
+func TestSDReadOnly(t *testing.T) {
+	host, _ := cams(t)
+	var st struct {
+		CardPresent bool `json:"card_present"`
+		TotalMiB    int  `json:"total_mib"`
+		FreeMiB     int  `json:"free_mib"`
+	}
+	out, errs, code := cli(t, "sdcard", "status", "--ip", host, "--json")
+	if code != 0 || json.Unmarshal([]byte(out), &st) != nil {
+		t.Fatalf("sdcard status: code %d out %q err %q", code, out, errs)
+	}
+	if st.FreeMiB > st.TotalMiB || (!st.CardPresent && st.TotalMiB != 0) {
+		t.Errorf("inconsistent status %+v", st)
+	}
+	if st.CardPresent {
+		out, errs, code = cli(t, "sdcard", "list", "--ip", host, "--json")
+		var l struct {
+			Count int `json:"count"`
+		}
+		if code != 0 || json.Unmarshal([]byte(out), &l) != nil {
+			t.Fatalf("sdcard list: code %d out %q err %q", code, out, errs)
+		}
+		t.Logf("%d recordings", l.Count)
+	}
+	out, errs, code = cli(t, "ir", "show", "--ip", host, "--json")
+	if code != 0 || !json.Valid([]byte(out)) {
+		t.Fatalf("ir show: code %d out %q err %q", code, out, errs)
+	}
+}

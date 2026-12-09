@@ -50,6 +50,19 @@ type Config struct {
 	NoRetransmit bool
 	// BatteryPush sends the unsolicited battery record (class 0xd, sub 9) every 200 ms.
 	BatteryPush bool
+
+	// SD card model (sdcard.go). Defaults: a 30434 MiB card with 29315 MiB free
+	// and the six sample recordings.
+	NoCard              bool          // no card: size/free 0/0, empty list
+	SDSizeMiB           int32         // capacity (with SDFreeMiB); 0 keeps the default
+	SDFreeMiB           int32         // free space
+	SDFiles             []SDFile      // recordings; nil = the six samples
+	SDEmpty             bool          // a card without any recording (and nothing to list)
+	SDRecording         bool          // nRecStatus = 1
+	SDFragmentBytes     int           // bytes of the list datagram per reliable frame (default 600)
+	SDDupFragments      bool          // send every list frame twice with the same packet id
+	SDDropFirstFragment bool          // lose the last fragment of the first list transmission
+	SDFormatDelay       time.Duration // time until a format wipes the card
 }
 
 // Cmd is a control record received from the client (heartbeats excluded).
@@ -60,8 +73,10 @@ type Cmd struct {
 
 // State is the camera state changed by the settings commands.
 type State struct {
-	IR                     bool // night vision (IR LED) on
-	LEDOff                 bool // status LED switched off
+	IRMode                 uint32    // IR schedule mode (0 none, 2 active)
+	IRWords                [3]uint32 // IR schedule mask words (96 slots of 15 minutes)
+	IR                     bool      // night vision (IR LED) on
+	LEDOff                 bool      // status LED switched off
 	Brightness, Contrast   int
 	FlipCount, MirrorCount int // flip and mirror are toggles: only counted
 	Logouts                int
@@ -94,6 +109,7 @@ type Cam struct {
 	lossN     int                 // fragment counter for LossEvery
 	nakItems  int                 // NAK items received
 	otaResult OTAResult           // outcome of the most recent simulated OTA attempt (ota.go)
+	sd        sdModel             // SD card model (sdcard.go)
 
 	wg sync.WaitGroup
 
@@ -132,6 +148,8 @@ func New(cfg Config) (*Cam, error) {
 	}
 	c := &Cam{cfg: cfg, search: search, info: info, sessions: map[uint32]bool{}, sent: map[uint16][][]byte{}}
 	c.state.Brightness, c.state.Contrast = 50, 50
+	c.state.IRMode, c.state.IRWords = 2, [3]uint32{0x001FFFFF, 0, 0xFFFFE000} // ON 19:15 -> OFF 05:15
+	c.sd = newSDModel(cfg)
 	if cfg.BatteryPush {
 		c.wg.Add(1)
 		go c.batteryLoop()
@@ -410,6 +428,7 @@ func (c *Cam) handleAck(conn *net.UDPConn, src netip.AddrPort, rec []byte) {
 		if it[0] != 0 { // ACK item
 			c.mu.Lock()
 			c.AckItems++
+			c.noteListAckLocked(binary.LittleEndian.Uint16(it[4:]))
 			c.mu.Unlock()
 			continue
 		}
@@ -464,6 +483,7 @@ func (c *Cam) handleControl(conn *net.UDPConn, src netip.AddrPort, rec []byte) {
 		panic("fakecam: the sleep command 0x22/5 must never be sent")
 	case class == 0x1a && sub == 3 && len(rec) >= 0x1c:
 		c.handleOTATriggerLocked(conn, src, rec[0x1c:])
+	case c.handleSDLocked(conn, src, class, sub, c.lastPayloadLocked()):
 	case c.handleSettingLocked(conn, src, class, sub):
 	case c.handleReadLocked(conn, src, class, sub):
 	case class == 0x15 && sub == 2:
@@ -482,6 +502,14 @@ func (c *Cam) handleControl(conn *net.UDPConn, src netip.AddrPort, rec []byte) {
 			go c.stream(conn, src, mask, stop)
 		}
 	}
+}
+
+// lastPayloadLocked returns the payload of the most recently received command.
+func (c *Cam) lastPayloadLocked() []byte {
+	if len(c.received) == 0 {
+		return nil
+	}
+	return c.received[len(c.received)-1].Payload
 }
 
 func (c *Cam) stopStreamLocked() {
