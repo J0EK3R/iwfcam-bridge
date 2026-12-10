@@ -16,12 +16,14 @@
 //	0x24 payload (fraglen bytes); concatenated in fragment index order
 //
 // The reassembled payload is one control datagram: u32 type | u32 class | u32 sub
-// | u32 payload length | u32 flag | payload. It is complete when all fragcnt
-// fragments are there and their lengths add up to the total. The camera sends all
-// fragments up front and repeats the whole set, with a NEW message id, until it is
-// acknowledged: a finished message id is not delivered twice, a re-send with a new
-// id is delivered again (its content is the same). The reassembler is fed from the
-// single reader goroutine only.
+// | u32 payload length | u32 flag | payload. The camera sends all fragments up front
+// and repeats the whole set, with a NEW message id each time, until it is
+// acknowledged. Over UDP single fragments are lost in every repetition, so the
+// fragments are NOT collected per message id: they are merged by index across all
+// repetitions that announce the same total length and fragment count (the same
+// list), and the datagram is delivered as soon as every index 0..count-1 is there
+// and the lengths add up to the total. A different total or count (the list grew)
+// starts a new collection. Fed from the single reader goroutine only.
 package protocol
 
 import (
@@ -40,9 +42,8 @@ const (
 	// maxReliableDatagram is the firmware's per-message cap (0xd1a0) plus slack
 	// for the datagram header; larger announcements are rejected.
 	maxReliableDatagram = 0xd1a0 + 0x40
-	reliableExpiry      = 10 * time.Second // an unfinished packet id is dropped after this
-	reliableMaxPending  = 16               // concurrently incomplete packet ids
-	reliableDoneKeep    = 64               // finished packet ids remembered for dedupe
+	reliableExpiry      = 60 * time.Second // a collection that got no new fragment for this long is dropped
+	reliableMaxPending  = 8                // concurrently incomplete collections (different lists)
 	datagramHeaderLen   = 0x14
 )
 
@@ -55,58 +56,42 @@ func isReliableControl(rec []byte) bool {
 // reliableAckID returns the id to acknowledge: the low 16 bits of the packet id.
 func reliableAckID(rec []byte) uint16 { return uint16(binary.LittleEndian.Uint32(rec[0x10:])) }
 
-// pendingPacket collects the fragments of one message id.
+// listKey identifies one list: repetitions with the same total length and fragment
+// count carry the same fragments.
+type listKey struct{ total, count int }
+
+// pendingPacket collects the fragments of one list across its repetitions.
 type pendingPacket struct {
-	total, count int // announced payload length and fragment count
-	started      time.Time
-	frags        map[int][]byte // fragment index -> payload
+	updated time.Time
+	frags   map[int][]byte // fragment index -> payload
 }
 
-// reliableReasm reassembles control datagrams per packet id.
+// reliableReasm reassembles control datagrams from fragments merged across repetitions.
 type reliableReasm struct {
-	pending map[uint32]*pendingPacket
-	done    []uint32 // ring of finished packet ids, oldest first
+	pending map[listKey]*pendingPacket
 }
 
 // newReliableReasm returns an empty reassembler.
 func newReliableReasm() *reliableReasm {
-	return &reliableReasm{pending: map[uint32]*pendingPacket{}}
+	return &reliableReasm{pending: map[listKey]*pendingPacket{}}
 }
 
-// isDone reports whether the packet id was delivered already.
-func (r *reliableReasm) isDone(id uint32) bool {
-	for _, d := range r.done {
-		if d == id {
-			return true
-		}
-	}
-	return false
-}
-
-// markDone remembers a finished packet id (bounded).
-func (r *reliableReasm) markDone(id uint32) {
-	r.done = append(r.done, id)
-	if len(r.done) > reliableDoneKeep {
-		r.done = r.done[1:]
-	}
-}
-
-// expire drops incomplete packets that are too old.
+// expire drops collections that got no fragment for a long time.
 func (r *reliableReasm) expire(now time.Time) {
-	for id, p := range r.pending {
-		if now.Sub(p.started) > reliableExpiry {
-			delete(r.pending, id)
+	for k, p := range r.pending {
+		if now.Sub(p.updated) > reliableExpiry {
+			delete(r.pending, k)
 		}
 	}
 }
 
-// evictOldest drops the oldest incomplete packet.
+// evictOldest drops the collection that was updated longest ago.
 func (r *reliableReasm) evictOldest() {
-	var oldest uint32
+	var oldest listKey
 	var at time.Time
-	for id, p := range r.pending {
-		if at.IsZero() || p.started.Before(at) {
-			oldest, at = id, p.started
+	for k, p := range r.pending {
+		if at.IsZero() || p.updated.Before(at) {
+			oldest, at = k, p.updated
 		}
 	}
 	delete(r.pending, oldest)
@@ -126,36 +111,36 @@ func (r *reliableReasm) Add(rec []byte, now time.Time) []byte {
 	}
 	r.expire(now)
 	pktid := le.Uint32(rec[0x10:])
-	msg, idx := pktid&0xffff, int(pktid>>16)
+	idx := int(pktid >> 16) // the low 16 bits are the message id: only needed for the ACK
 	fraglen, count, total := int(le.Uint32(rec[0x14:])), int(le.Uint32(rec[0x18:])), int(le.Uint32(rec[0x20:]))
-	if r.isDone(msg) || fraglen <= 0 || count <= 0 || count > reliableMaxFragments || idx >= count ||
+	if fraglen <= 0 || count <= 0 || count > reliableMaxFragments || idx >= count ||
 		total <= 0 || total > maxReliableDatagram || len(rec)-reliableHeaderLen < fraglen {
 		return nil
 	}
-	p := r.pending[msg]
+	key := listKey{total, count}
+	p := r.pending[key]
 	if p == nil {
 		for len(r.pending) >= reliableMaxPending { // bound the memory a flood can use
 			r.evictOldest()
 		}
-		p = &pendingPacket{total: total, count: count, started: now, frags: map[int][]byte{}}
-		r.pending[msg] = p
+		p = &pendingPacket{frags: map[int][]byte{}}
+		r.pending[key] = p
 	}
-	if p.total != total || p.count != count {
-		return nil // inconsistent announcements for one message id
+	p.updated = now
+	if _, have := p.frags[idx]; !have {
+		p.frags[idx] = append([]byte(nil), rec[reliableHeaderLen:reliableHeaderLen+fraglen]...)
 	}
-	p.frags[idx] = append([]byte(nil), rec[reliableHeaderLen:reliableHeaderLen+fraglen]...)
-	if len(p.frags) < p.count {
+	if len(p.frags) < count {
 		return nil
 	}
-	delete(r.pending, msg)
+	delete(r.pending, key)
 	var dg []byte
-	for i := 0; i < p.count; i++ {
+	for i := 0; i < count; i++ {
 		dg = append(dg, p.frags[i]...)
 	}
-	if len(dg) != p.total {
-		return nil // the lengths do not add up: drop it, the camera repeats the set
+	if len(dg) != total {
+		return nil // the lengths do not add up: start again with the next repetition
 	}
-	r.markDone(msg)
 	return dg
 }
 

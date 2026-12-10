@@ -429,13 +429,13 @@ func TestSDConfigRecWindowAndStatus(t *testing.T) {
 	if _, text, _ = subcli(t, cam, "sdcard", "status", "--ip", "127.0.0.1"); !strings.Contains(text, "rec window:   00:00-00:00") {
 		t.Errorf("status:\n%s", text)
 	}
-	before := len(cam.Received())
+	before := sdSent(cam, 0x0f, 1)
 	for _, args := range [][]string{{"--rec-start", "19:00"}, {"--rec-start", "19:10", "--rec-end", "07:00"}, {"--rec-start", "08:00", "--rec-end", "08:00"}, {"--rec-start", "x", "--rec-end", "07:00"}} {
 		if code, _, _ := subcli(t, cam, append([]string{"sdcard", "config", "--ip", "127.0.0.1"}, args...)...); code != exitConfig {
 			t.Errorf("%v: code %d", args, code)
 		}
 	}
-	if len(cam.Received()) != before {
+	if sdSent(cam, 0x0f, 1) != before {
 		t.Error("invalid input reached the camera")
 	}
 }

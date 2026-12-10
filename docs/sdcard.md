@@ -70,9 +70,12 @@ list of 67 recordings is 8 frames, 9 entries fit into the first one). Per frame 
 (1 for the list, the live and playback stream use 2), `+0x0c` subtype `0x00030001`, `+0x10` pktid (low 16 bits = message
 id, the same on all fragments and the id to acknowledge; high 16 bits = fragment index), `+0x14` length of this fragment's
 payload, `+0x18` fragment count, `+0x1c` reserved, `+0x20` total length of the whole payload (repeated on every fragment),
-`+0x24` payload. The bridge acknowledges every frame, collects the fragments of channel 1 per message id and delivers the
+`+0x24` payload. The bridge acknowledges every frame, collects the fragments of channel 1 and delivers the
 datagram when all fragments are there and their lengths add up to the total. The camera sends all fragments at once and
-repeats the whole set with a new message id until it is acknowledged. If the datagram stays incomplete until the time
+repeats the whole set with a new message id until it is acknowledged. Over UDP a few fragments are lost in every
+repetition (a card with 425 recordings is 46 fragments), so the fragments are merged **by index across the repetitions**
+of the same list (same total length and fragment count) until all of them are there; the default time budget of
+`sdcard list` is 30 s (`--timeout`). If the datagram stays incomplete until the time
 runs out, the result is an error, never a silently short list ("recordings list incomplete" when a complete datagram
 holds fewer entries than its header announces). The entry count of one datagram is recomputed from its payload length when the header disagrees. Start and end are the camera's
 **local wall clock** as seconds since 1970, without a time zone; the bridge prints them as naive local ISO strings

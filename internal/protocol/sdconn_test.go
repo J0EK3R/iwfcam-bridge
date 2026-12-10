@@ -296,3 +296,14 @@ func TestSetSDConfigScheduleAllDaysAndReboot(t *testing.T) {
 	}
 	waitFor(t, "two reboot records", func() bool { return sdCount(cam, 0x50, 0) == 2 })
 }
+
+// TestListSDFilesLargeListOverLossyRepetitions: 425 recordings (46 fragments); every repetition of the
+// reply (a new message id) loses about a third of the fragments, other ones each time. No single
+// repetition is complete, the union is.
+func TestListSDFilesLargeListOverLossyRepetitions(t *testing.T) {
+	_, c := sdCam(t, fakecam.Config{SDFiles: sdFilesN(425), SDLossy: true})
+	list, err := c.ListSDFiles(context.Background(), 15*time.Second)
+	if err != nil || len(list.Files) != 425 || list.Declared != 425 {
+		t.Fatalf("err %v files %d declared %d", err, len(list.Files), list.Declared)
+	}
+}

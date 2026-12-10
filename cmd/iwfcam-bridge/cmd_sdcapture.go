@@ -109,7 +109,7 @@ func sdCaptureCmd(ctx context.Context, action string, args []string, lookup func
 	}
 	defer conn.Close()
 
-	list, err := conn.ListSDFiles(ctx, 8*time.Second)
+	list, err := conn.ListSDFiles(ctx, listWait)
 	if err != nil {
 		fmt.Fprintln(stderr, "iwfcam-bridge: cannot read the recordings list to check the name:", err)
 		return exitRuntime

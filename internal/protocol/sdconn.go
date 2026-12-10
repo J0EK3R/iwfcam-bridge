@@ -18,8 +18,8 @@ import (
 
 // Timing of the SD operations.
 const (
-	listResendEvery   = 500 * time.Millisecond // the list request is repeated until the reply is complete
-	defaultFormatWait = 15 * time.Second       // how long a format is polled for Free == Size
+	listResendEvery   = 3 * time.Second  // the request is repeated this rarely: the camera repeats its reply by itself
+	defaultFormatWait = 15 * time.Second // how long a format is polled for Free == Size
 	defaultFormatPoll = 500 * time.Millisecond
 	verifyPushWait    = 1500 * time.Millisecond // wait for the camera's re-sent record after a write
 	verifySettle      = 300 * time.Millisecond  // pause before the second read-back

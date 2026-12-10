@@ -19,6 +19,7 @@ package fakecam
 import (
 	"encoding/binary"
 	"fmt"
+	"math/rand"
 	"net"
 	"net/netip"
 	"time"
@@ -295,7 +296,12 @@ func (c *Cam) sendListRounds(conn *net.UDPConn, dst netip.AddrPort, dg []byte) {
 	if frag <= 0 {
 		frag = 0x408 // the camera's fragment size
 	}
-	for round := 0; round < 8; round++ {
+	rounds := 8
+	if c.cfg.SDLossy {
+		rounds = 60
+	}
+	rng := rand.New(rand.NewSource(7)) // reproducible losses
+	for round := 0; round < rounds; round++ {
 		c.mu.Lock()
 		if c.closed {
 			c.mu.Unlock()
@@ -311,8 +317,19 @@ func (c *Cam) sendListRounds(conn *net.UDPConn, dst netip.AddrPort, dg []byte) {
 			frames = append(frames, reliableFrame(pktid&0xffff, i, count, len(dg), dg[i*frag:min((i+1)*frag, len(dg))]))
 		}
 		lose := len(frames) > 1 && (c.cfg.SDNeverComplete || (c.cfg.SDDropFirstFragment && round == 0))
+		if c.cfg.SDLossy && len(frames) > 1 { // every repetition loses other fragments, never all of them
+			var kept [][]byte
+			for _, f := range frames {
+				if rng.Intn(100) >= 35 {
+					kept = append(kept, f)
+				}
+			}
+			frames, lose = kept, true
+		}
 		if lose {
-			frames = frames[:len(frames)-1] // a lost last fragment: the datagram stays incomplete
+			if !c.cfg.SDLossy {
+				frames = frames[:len(frames)-1] // a lost last fragment: the datagram stays incomplete
+			}
 		} else {
 			// Only a completely sent message counts as acknowledged by the client's frame ACKs
 			// (the client acknowledges every frame it gets).

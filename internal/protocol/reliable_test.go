@@ -32,9 +32,9 @@ func TestReliableSingleFrameGolden(t *testing.T) {
 	if len(files) != 6 {
 		t.Errorf("files %d", len(files))
 	}
-	// A duplicate of the finished message id is ignored.
-	if r.Add(rec, t0) != nil {
-		t.Error("duplicate delivered twice")
+	// A repetition of a one-fragment message is a new, complete message again (harmless).
+	if r.Add(rec, t0) == nil {
+		t.Error("a repetition of a complete one-fragment message is not delivered")
 	}
 }
 
@@ -101,19 +101,38 @@ func TestReliableIgnoresTheStreamChannel(t *testing.T) {
 	}
 }
 
-func TestReliableMissingFragmentThenResendWithNewID(t *testing.T) {
+// TestReliableMergesFragmentsAcrossRepetitions: each repetition of the list (a new message id) loses
+// other fragments; the union of the repetitions completes it, a changed total or count starts over.
+func TestReliableMergesFragmentsAcrossRepetitions(t *testing.T) {
+	frames := [][]byte{mustHex(t, vecList21Frame0), mustHex(t, vecList21Frame1), mustHex(t, vecList21Frame2)}
+	setID := func(f []byte, msg uint32, idx uint32) []byte { // the same fragment in another repetition
+		g := append([]byte(nil), f...)
+		binary.LittleEndian.PutUint32(g[0x10:], msg|idx<<16)
+		return g
+	}
 	r := newReliableReasm()
-	if r.Add(mustHex(t, vecListFrameA), t0) != nil {
-		t.Fatal("incomplete message delivered")
+	if r.Add(setID(frames[0], 0x10, 0), t0) != nil || r.Add(setID(frames[2], 0x10, 2), t0) != nil {
+		t.Fatal("delivered with a fragment missing")
 	}
-	// The camera re-sends with a new message id; the old partial one expires.
-	if r.Add(mustHex(t, vecListFrameSingle), t0.Add(time.Second)) == nil {
-		t.Error("re-send not delivered")
+	// The next repetition (new id) lacks fragment 0 but has fragment 1: now all three indices are there.
+	dg := r.Add(setID(frames[1], 0x11, 1), t0.Add(2*time.Second))
+	cr, _ := parseControlDatagram(dg)
+	files, declared, err := ParseSDFiles(cr.Payload)
+	if dg == nil || err != nil || declared != 21 || len(files) != 21 {
+		t.Fatalf("merged list: %v declared %d files %d", err, declared, len(files))
 	}
-	later := t0.Add(reliableExpiry + time.Second)
-	r.Add(reliableTestFrame(1, 99, 0, 2, 100, make([]byte, 10)), later)
+	// A list that changed (another total) does not mix with the old fragments.
+	r = newReliableReasm()
+	r.Add(frames[0], t0)
+	other := append([]byte(nil), frames[1]...)
+	binary.LittleEndian.PutUint32(other[0x20:], 3000)
+	if r.Add(other, t0) != nil || r.Add(frames[2], t0) != nil || len(r.pending) != 2 {
+		t.Errorf("fragments of different lists were mixed: %d collections", len(r.pending))
+	}
+	// A collection that got nothing new for a long time is dropped.
+	r.Add(reliableTestFrame(1, 99, 0, 2, 100, make([]byte, 10)), t0.Add(reliableExpiry+time.Second))
 	if len(r.pending) != 1 {
-		t.Errorf("expired message kept: %d pending", len(r.pending))
+		t.Errorf("stale collections kept: %d", len(r.pending))
 	}
 }
 
@@ -146,31 +165,13 @@ func mediaVideoStub() []byte {
 	return buildRecord(RecordMedia, make([]byte, 40))
 }
 
-func TestReliableInconsistentAnnouncementsAreIgnored(t *testing.T) {
-	r := newReliableReasm()
-	r.Add(reliableTestFrame(1, 7, 0, 2, 20, make([]byte, 10)), t0)
-	if r.Add(reliableTestFrame(1, 7, 1, 2, 21, make([]byte, 11)), t0) != nil { // another total for the same id
-		t.Error("inconsistent fragments completed a datagram")
-	}
-}
-
 func TestReliablePendingIsBounded(t *testing.T) {
 	r := newReliableReasm()
 	for i := uint32(1); i <= 100; i++ {
-		r.Add(reliableTestFrame(1, i, 0, 2, 1000, make([]byte, 20)), t0.Add(time.Duration(i)*time.Millisecond))
+		r.Add(reliableTestFrame(1, 1, 0, 2, 1000+i, make([]byte, 20)), t0.Add(time.Duration(i)*time.Millisecond))
 	}
 	if len(r.pending) > reliableMaxPending {
-		t.Errorf("%d pending messages", len(r.pending))
-	}
-}
-
-func TestReliableDoneRingIsBounded(t *testing.T) {
-	r := newReliableReasm()
-	for i := uint32(1); i <= 200; i++ {
-		r.Add(reliableTestFrame(1, i, 0, 1, 5, []byte{1, 2, 3, 4, 5}), t0)
-	}
-	if len(r.done) > reliableDoneKeep {
-		t.Errorf("done ring %d", len(r.done))
+		t.Errorf("%d pending collections", len(r.pending))
 	}
 }
 

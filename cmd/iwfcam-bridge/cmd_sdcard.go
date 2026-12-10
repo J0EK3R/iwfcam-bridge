@@ -181,7 +181,7 @@ func sdListCmd(ctx context.Context, args []string, lookup func(string) (string, 
 	var timeout time.Duration
 	sc, code := parseSub("sdcard list", args, lookup, stdout, stderr, true, func(fs *flag.FlagSet) {
 		fs.BoolVar(&asJSON, "json", false, "print JSON")
-		fs.DurationVar(&timeout, "timeout", 8*time.Second, "how long to wait for the list")
+		fs.DurationVar(&timeout, "timeout", listWait, "how long to wait for the list (a card with hundreds of recordings needs several repetitions)")
 	})
 	if sc == nil {
 		return code
@@ -212,6 +212,10 @@ func sdListCmd(ctx context.Context, args []string, lookup func(string) (string, 
 	fmt.Fprintf(stdout, "%d recording(s) (camera local time)\n", out.Count)
 	return exitOK
 }
+
+// listWait is the default time budget of a recordings list: the camera repeats the whole set of fragments
+// until it is acknowledged and some fragments are lost in every repetition, so a long list needs time.
+const listWait = 30 * time.Second
 
 // eraseWord is what the user has to type to confirm a format.
 const eraseWord = "ERASE"
