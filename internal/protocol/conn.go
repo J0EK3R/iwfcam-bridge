@@ -67,6 +67,7 @@ const defaultResendAfter = time.Second
 type Conn struct {
 	s           *session
 	resendAfter time.Duration
+	listStall   time.Duration // a list read gives up when no new fragment arrived for this long
 
 	mu      sync.Mutex
 	recs    []ControlRecord // the last historyLen records
@@ -77,6 +78,7 @@ type Conn struct {
 	// Reader-goroutine state (touched only by readLoop): reassembly of control
 	// datagrams that arrive in reliable frames and their ACK counter.
 	reliable *reliableReasm
+	progress atomic.Uint64 // fragments stored so far (a list read watches it to see that data keeps coming)
 	acks     uint8
 
 	// opMu serialises the multi-step operations (settings read-modify-write,
@@ -99,7 +101,7 @@ func Open(ctx context.Context, cfg Config) (*Conn, error) {
 	if err != nil {
 		return nil, ignoreCancelErr(ctx, err)
 	}
-	c := &Conn{s: s, resendAfter: defaultResendAfter, changed: make(chan struct{}), done: make(chan struct{}), reliable: newReliableReasm()}
+	c := &Conn{s: s, resendAfter: defaultResendAfter, listStall: defaultListStall, changed: make(chan struct{}), done: make(chan struct{}), reliable: newReliableReasm()}
 	c.wg.Add(2)
 	go c.readLoop()
 	go c.heartbeatLoop()
@@ -121,6 +123,18 @@ func (c *Conn) Camera() Camera { return c.s.info }
 // SetResendAfter changes how long a request waits for its answer before it is
 // sent again (default 1 s); intended for tests.
 func (c *Conn) SetResendAfter(d time.Duration) { c.resendAfter = d }
+
+// SetListStall changes how long a list read waits without any new fragment before it gives
+// up (default 10 s); intended for tests.
+func (c *Conn) SetListStall(d time.Duration) { c.listStall = d }
+
+// addReliable feeds a control-over-reliable frame to the reassembler, publishes the progress
+// counter and returns the datagram it completed (nil if none).
+func (c *Conn) addReliable(rec []byte) []byte {
+	dg := c.reliable.Add(rec, time.Now())
+	c.progress.Store(c.reliable.stored)
+	return dg
+}
 
 // Close switches the stream off, logs out (both twice) and closes the socket.
 // It is safe to call more than once and does not depend on a context, so it
@@ -187,7 +201,7 @@ func (c *Conn) handleReliable(rec []byte) {
 	}
 	if c.cap.Load() != nil {
 		// Capture mode already acknowledged every type 3 frame in readLoop.
-		if dg := c.reliable.Add(rec, time.Now()); dg != nil {
+		if dg := c.addReliable(rec); dg != nil {
 			if cr, ok := parseControlDatagram(dg); ok {
 				c.add(cr)
 			}
@@ -197,7 +211,7 @@ func (c *Conn) handleReliable(rec []byte) {
 	for _, ack := range BuildAck(c.s.id, &c.acks, []uint16{reliableAckID(rec)}) {
 		_ = c.s.send(ack)
 	}
-	if dg := c.reliable.Add(rec, time.Now()); dg != nil {
+	if dg := c.addReliable(rec); dg != nil {
 		if cr, ok := parseControlDatagram(dg); ok {
 			c.add(cr)
 		}

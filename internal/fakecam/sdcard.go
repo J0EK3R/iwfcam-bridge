@@ -301,6 +301,10 @@ func (c *Cam) sendListRounds(conn *net.UDPConn, dst netip.AddrPort, dg []byte) {
 		rounds = 60
 	}
 	rng := rand.New(rand.NewSource(7)) // reproducible losses
+	loss := c.cfg.SDLossPercent
+	if loss <= 0 {
+		loss = 35
+	}
 	for round := 0; round < rounds; round++ {
 		c.mu.Lock()
 		if c.closed {
@@ -320,7 +324,7 @@ func (c *Cam) sendListRounds(conn *net.UDPConn, dst netip.AddrPort, dg []byte) {
 		if c.cfg.SDLossy && len(frames) > 1 { // every repetition loses other fragments, never all of them
 			var kept [][]byte
 			for _, f := range frames {
-				if rng.Intn(100) >= 35 {
+				if rng.Intn(100) >= loss {
 					kept = append(kept, f)
 				}
 			}

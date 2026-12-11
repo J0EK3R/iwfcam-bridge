@@ -69,6 +69,7 @@ type pendingPacket struct {
 // reliableReasm reassembles control datagrams from fragments merged across repetitions.
 type reliableReasm struct {
 	pending map[listKey]*pendingPacket
+	stored  uint64 // fragments stored so far (new indices only): the progress of a transfer
 }
 
 // newReliableReasm returns an empty reassembler.
@@ -129,6 +130,7 @@ func (r *reliableReasm) Add(rec []byte, now time.Time) []byte {
 	p.updated = now
 	if _, have := p.frags[idx]; !have {
 		p.frags[idx] = append([]byte(nil), rec[reliableHeaderLen:reliableHeaderLen+fraglen]...)
+		r.stored++
 	}
 	if len(p.frags) < count {
 		return nil

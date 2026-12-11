@@ -307,3 +307,33 @@ func TestListSDFilesLargeListOverLossyRepetitions(t *testing.T) {
 		t.Fatalf("err %v files %d declared %d", err, len(list.Files), list.Declared)
 	}
 }
+
+// TestListSDFilesKeepsWaitingWhileFragmentsArrive: with 85% of the fragments lost per repetition a list of
+// 46 fragments needs many repetitions (several seconds); as long as new fragments keep arriving the read
+// does not give up, although the stall limit is far shorter than the whole transfer.
+func TestListSDFilesKeepsWaitingWhileFragmentsArrive(t *testing.T) {
+	_, c := sdCam(t, fakecam.Config{SDFiles: sdFilesN(437), SDLossy: true, SDLossPercent: 85})
+	c.SetListStall(1500 * time.Millisecond)
+	started := time.Now()
+	list, err := c.ListSDFiles(context.Background(), 40*time.Second)
+	if err != nil || len(list.Files) != 437 {
+		t.Fatalf("err %v files %d after %v", err, len(list.Files), time.Since(started))
+	}
+	if time.Since(started) < 2*time.Second {
+		t.Errorf("only %v: the test did not need several repetitions", time.Since(started))
+	}
+}
+
+// TestListSDFilesGivesUpWhenNothingArrivesAnymore: after the camera stopped repeating, the read ends at the
+// stall limit, long before the cap.
+func TestListSDFilesGivesUpWhenNothingArrivesAnymore(t *testing.T) {
+	_, c := sdCam(t, fakecam.Config{SDFiles: sdFilesN(21), SDNeverComplete: true})
+	c.SetListStall(500 * time.Millisecond)
+	started := time.Now()
+	if _, err := c.ListSDFiles(context.Background(), 60*time.Second); err == nil {
+		t.Fatal("an incomplete list was returned")
+	}
+	if time.Since(started) > 8*time.Second {
+		t.Errorf("took %v: the stall limit did not end the read", time.Since(started))
+	}
+}

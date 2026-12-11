@@ -18,6 +18,7 @@ import (
 
 // Timing of the SD operations.
 const (
+	defaultListStall  = 10 * time.Second // a list read gives up when no new fragment arrived for this long
 	listResendEvery   = 3 * time.Second  // the request is repeated this rarely: the camera repeats its reply by itself
 	defaultFormatWait = 15 * time.Second // how long a format is polled for Free == Size
 	defaultFormatPoll = 500 * time.Millisecond
@@ -66,8 +67,10 @@ func (c *Conn) ReadSDConfig(ctx context.Context, wait time.Duration) (SDConfig, 
 	return ParseSDConfig(rec.Payload)
 }
 
-// ListSDFiles requests the recordings list (class 0x0f sub 2). The request is
-// repeated every 500 ms until a complete reply arrived (the camera re-sends the
+// ListSDFiles requests the recordings list (class 0x0f sub 2). wait is the hard cap of the whole read;
+// it ends earlier when no new fragment arrived for 10 s (the transfer stalled), so a long list that
+// keeps making progress gets the whole cap and a dead one fails quickly. The request is
+// repeated every 3 s until a complete reply arrived (the camera re-sends the
 // list in reliable frames, which Conn acknowledges and reassembles). A camera
 // that only answers with the empty acknowledgement has no recordings (an empty
 // list) when the card shows no used space; on a card with used space the missing
@@ -80,6 +83,7 @@ func (c *Conn) ListSDFiles(ctx context.Context, wait time.Duration) (SDFileList,
 	mark := c.Mark()
 	deadline := time.Now().Add(wait)
 	var partial SDFileList
+	lastProgress, lastSeen := c.progress.Load(), time.Now()
 	for nextSend := time.Now(); ; {
 		if !time.Now().Before(nextSend) {
 			if err := c.s.send(req); err != nil {
@@ -105,7 +109,10 @@ func (c *Conn) ListSDFiles(ctx context.Context, wait time.Duration) (SDFileList,
 				partial = SDFileList{Files: files, Declared: declared}
 			}
 		}
-		if !time.Now().Before(deadline) {
+		if p := c.progress.Load(); p != lastProgress {
+			lastProgress, lastSeen = p, time.Now()
+		}
+		if !time.Now().Before(deadline) || (c.listStall > 0 && time.Since(lastSeen) > c.listStall) {
 			break
 		}
 	}
