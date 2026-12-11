@@ -17,6 +17,7 @@
 package fakecam
 
 import (
+	"cmp"
 	"encoding/binary"
 	"fmt"
 	"math/rand"
@@ -266,13 +267,13 @@ func (c *Cam) listDatagramLocked(files []SDFile) []byte {
 	return append(dg, pl...)
 }
 
-// reliableFrame builds one type 3 control-over-reliable frame: channel 1, subtype
+// reliableFrame builds one type 3 reliable frame: the session id, subtype
 // 0x00030001, pktid = message id | fragment index << 16, this fragment's length, the
 // fragment count, a reserved 0, the total payload length (repeated on every fragment),
 // then the fragment's data.
-func reliableFrame(channel, msg uint32, index, count, total int, data []byte) []byte {
+func reliableFrame(session, msg uint32, index, count, total int, data []byte) []byte {
 	b := make([]byte, 0, 36+len(data))
-	for _, v := range []uint32{channel, 0x00030001, msg | uint32(index)<<16, uint32(len(data)), uint32(count), 0, uint32(total)} {
+	for _, v := range []uint32{session, 0x00030001, msg | uint32(index)<<16, uint32(len(data)), uint32(count), 0, uint32(total)} {
 		b = binary.LittleEndian.AppendUint32(b, v)
 	}
 	return record(3, append(b, data...))
@@ -302,6 +303,9 @@ func (c *Cam) sendListRounds(conn *net.UDPConn, dst netip.AddrPort, dg []byte) {
 	if c.cfg.SDLossy {
 		rounds = 60
 	}
+	c.mu.Lock()
+	sess := cmp.Or(c.sessionID, 1)
+	c.mu.Unlock()
 	rng := rand.New(rand.NewSource(7)) // reproducible losses
 	loss := c.cfg.SDLossPercent
 	if loss <= 0 {
@@ -320,7 +324,7 @@ func (c *Cam) sendListRounds(conn *net.UDPConn, dst netip.AddrPort, dg []byte) {
 		var frames [][]byte
 		count := (len(dg) + frag - 1) / frag
 		for i := 0; i < count; i++ {
-			frames = append(frames, reliableFrame(1, pktid&0xffff, i, count, len(dg), dg[i*frag:min((i+1)*frag, len(dg))]))
+			frames = append(frames, reliableFrame(sess, pktid&0xffff, i, count, len(dg), dg[i*frag:min((i+1)*frag, len(dg))]))
 		}
 		lose := len(frames) > 1 && (c.cfg.SDNeverComplete || (c.cfg.SDDropFirstFragment && round == 0))
 		if c.cfg.SDLossy && len(frames) > 1 { // every repetition loses other fragments, never all of them
@@ -487,6 +491,9 @@ func (c *Cam) streamPlayback(conn *net.UDPConn, dst netip.AddrPort, stop chan st
 	c.mu.Lock()
 	c.sendControlLocked(conn, dst, typeControl, 0x0f, 5, make([]byte, 40))
 	c.mu.Unlock()
+	c.mu.Lock()
+	sess := cmp.Or(c.sessionID, 1)
+	c.mu.Unlock()
 	frames := c.cfg.SDPlayFrames
 	if frames <= 0 {
 		frames = 120
@@ -510,7 +517,7 @@ func (c *Cam) streamPlayback(conn *net.UDPConn, dst netip.AddrPort, stop chan st
 		c.mu.Unlock()
 		count := (len(msg) + 0x407) / 0x408
 		for k := 0; k < count; k++ {
-			c.write(conn, dst, reliableFrame(2, id, k, count, len(msg), msg[k*0x408:min((k+1)*0x408, len(msg))]))
+			c.write(conn, dst, reliableFrame(sess, id, k, count, len(msg), msg[k*0x408:min((k+1)*0x408, len(msg))]))
 		}
 	}
 }

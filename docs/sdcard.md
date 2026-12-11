@@ -57,7 +57,7 @@ The camera repeats the whole list with a new packet id until it is acknowledged,
 frame, reassembles the fragments per packet id and ignores repeats of a finished packet id.
 
 ```
-type-3 record:  +0x08 channel (1) | +0x0c subtype 0x00030001 | +0x10 message id | fragment index << 16
+type-3 record:  +0x08 session id | +0x0c subtype 0x00030001 | +0x10 message id | fragment index << 16
                 +0x14 fragment length | +0x18 fragment count | +0x1c reserved | +0x20 total length | +0x24 data
 datagram:       u32 type | u32 class | u32 sub | u32 payload length | u32 flag | payload
 list payload:   u32 count | u32 tag | u32 format | count x 108 byte entries
@@ -66,11 +66,11 @@ entry:          +0x00 name (NUL terminated, YYYY-MM-DD_HH-MM-SS.avi) | +0x48 ind
 ```
 
 A long list is ONE control datagram that the camera splits into several reliable frames of at most 1032 payload bytes (the
-list of 67 recordings is 8 frames, 9 entries fit into the first one). Per frame (offsets from "2TEG"): `+0x08` channel
-(1 for the list, the live and playback stream use 2), `+0x0c` subtype `0x00030001`, `+0x10` pktid (low 16 bits = message
+list of 67 recordings is 8 frames, 9 entries fit into the first one). Per frame (offsets from "2TEG"): `+0x08` the session id
+of the connection (the id the camera gave at login, not a fixed value; the playback stream uses the same framing), `+0x0c` subtype `0x00030001`, `+0x10` pktid (low 16 bits = message
 id, the same on all fragments and the id to acknowledge; high 16 bits = fragment index), `+0x14` length of this fragment's
 payload, `+0x18` fragment count, `+0x1c` reserved, `+0x20` total length of the whole payload (repeated on every fragment),
-`+0x24` payload. The bridge acknowledges every frame, collects the fragments of channel 1 and delivers the
+`+0x24` payload. The bridge acknowledges every frame, collects the fragments of the own session and delivers the
 datagram when all fragments are there and their lengths add up to the total. The camera sends all fragments at once and
 repeats the whole set with a new message id until it is acknowledged. Over UDP a few fragments are lost in every
 repetition (a card with 425 recordings is 46 fragments), so the fragments are merged **by index across the repetitions**
@@ -122,7 +122,7 @@ needs `--force`. With `--dump-raw` every received datagram is also written to a 
 `iwfcam-bridge sdcard play <name> --output <rtsp-url | -> [--seek N] [--speed N] [--end-after 4s] [--dump-raw FILE]`
 streams a recording like the live stream: `--output rtsp://...` publishes it to go2rtc (or any RTSP server), `--output -`
 writes Motion-JPEG to stdout. The recording name is checked against a fresh list first. Playback is started with class
-0x0f sub 3 op 3; the camera sends the recording at about 12 frames per second as reliable frames of channel 2 (one JPEG
+0x0f sub 3 op 3; the camera sends the recording at about 12 frames per second as reliable frames of the same framing (one JPEG
 per message, reassembled per message id, every frame acknowledged) plus a few class 0x0f sub 5 control records. The JPEG is
 located inside each message (SOI within the first 64 bytes up to the last EOI). When no frame arrives for `--end-after`
 (default 4 s) the recording is over; Ctrl-C ends it earlier. The playback is always stopped with op 5 (sent twice). If

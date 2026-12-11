@@ -6,6 +6,7 @@
 package fakecam
 
 import (
+	"cmp"
 	"encoding/binary"
 	"net"
 	"net/netip"
@@ -26,7 +27,7 @@ func (c *Cam) sendControlLocked(conn *net.UDPConn, dst netip.AddrPort, typ uint1
 	if c.silent {
 		return
 	}
-	b := binary.LittleEndian.AppendUint32(nil, 1) // session id
+	b := binary.LittleEndian.AppendUint32(nil, cmp.Or(c.sessionID, 1)) // session id
 	b = binary.LittleEndian.AppendUint32(b, class)
 	b = binary.LittleEndian.AppendUint32(b, sub)
 	b = binary.LittleEndian.AppendUint32(b, uint32(len(payload)))

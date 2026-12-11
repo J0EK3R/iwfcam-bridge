@@ -405,3 +405,31 @@ func TestPlaySDFileEndsWhenTheRecordingIsOverAndFailsWhenNothingComes(t *testing
 		t.Errorf("bad name: %v", err)
 	}
 }
+
+// TestListAndPlaybackWorkWithEverySessionID is the regression test of the hard-coded channel: the
+// field at +0x08 of the reliable frames is the session id the camera gave at login, so the list (46
+// fragments over lossy repetitions) and the playback must work for every session id.
+func TestListAndPlaybackWorkWithEverySessionID(t *testing.T) {
+	for _, session := range []uint32{1, 2, 3, 7} {
+		_, c := sdCam(t, fakecam.Config{SessionID: session, SDFiles: sdFilesN(437), SDLossy: true, SDPlayFrames: 6})
+		if c.SessionID() != session {
+			t.Fatalf("the camera gave session %d, the test wanted %d", c.SessionID(), session)
+		}
+		list, err := c.ListSDFiles(context.Background(), 20*time.Second)
+		if err != nil || len(list.Files) != 437 {
+			t.Fatalf("session %d: list err %v files %d", session, err, len(list.Files))
+		}
+		frames := 0
+		err = c.PlaySDFile(context.Background(), list.Files[0].Name, protocol.PlayOptions{EndAfter: 600 * time.Millisecond},
+			func(jpeg []byte, _ time.Time) error {
+				if jpeg[0] != 0xff || jpeg[1] != 0xd8 || jpeg[len(jpeg)-1] != 0xd9 {
+					t.Errorf("session %d: not a JPEG", session)
+				}
+				frames++
+				return nil
+			})
+		if err != nil || frames != 6 {
+			t.Errorf("session %d: play err %v frames %d", session, err, frames)
+		}
+	}
+}

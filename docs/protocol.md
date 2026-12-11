@@ -161,8 +161,8 @@ can be read without a stream; **do not send it in the session that is streaming,
 
 ### Control over reliable frames (type 3, subtype word 0x00030001)
 
-Replies that do not fit into one control record (the SD recordings list) are carried by type 3 records of channel 1 (u32
-at 0x08) whose u32 at 0x0c is `0x00030001`; each such frame is acknowledged by the low 16 bits of its pktid (u32 at 0x10;
+Replies that do not fit into one control record (the SD recordings list) are carried by type 3 records whose u32 at 0x0c is
+`0x00030001` and whose u32 at 0x08 is the session id of the connection; each such frame is acknowledged by the low 16 bits of its pktid (u32 at 0x10;
 the high 16 bits are the fragment index). Layout and
 reassembly: [sdcard.md](sdcard.md).
 

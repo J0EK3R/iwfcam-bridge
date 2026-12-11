@@ -102,7 +102,7 @@ func Open(ctx context.Context, cfg Config) (*Conn, error) {
 	if err != nil {
 		return nil, ignoreCancelErr(ctx, err)
 	}
-	c := &Conn{s: s, resendAfter: defaultResendAfter, listStall: defaultListStall, changed: make(chan struct{}), done: make(chan struct{}), reliable: newReliableReasm()}
+	c := &Conn{s: s, resendAfter: defaultResendAfter, listStall: defaultListStall, changed: make(chan struct{}), done: make(chan struct{}), reliable: newReliableReasm(s.id)}
 	c.wg.Add(2)
 	go c.readLoop()
 	go c.heartbeatLoop()
@@ -201,7 +201,15 @@ func (c *Conn) handleReliable(rec []byte) {
 		return
 	}
 	if pb := c.play.Load(); pb != nil {
-		pb.feed(rec) // playback frames (channel 2); other channels are ignored by it
+		// A playback is running: the frames are its JPEG frames (the framing is the same as that of a
+		// list reply), they must not reach the control reassembler.
+		pb.feed(rec)
+		if c.cap.Load() == nil { // capture mode acknowledged every frame in readLoop already
+			for _, ack := range BuildAck(c.s.id, &c.acks, []uint16{reliableAckID(rec)}) {
+				_ = c.s.send(ack)
+			}
+		}
+		return
 	}
 	if c.cap.Load() != nil {
 		// Capture mode already acknowledged every type 3 frame in readLoop.

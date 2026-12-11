@@ -7,6 +7,7 @@ package fakecam
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"image"
 	"image/color"
@@ -34,6 +35,9 @@ type Config struct {
 	// are used); a slot is only freed by a logout (class 3, sub 1). Zero keeps
 	// the legacy behaviour: unlimited logins, session id always 1.
 	Slots int
+	// SessionID is the session id the camera gives at login when Slots is 0 (default 1). The
+	// camera also puts it into the session field of its control records and reliable frames.
+	SessionID uint32
 	// NoAck swallows every settings write without any answer.
 	NoAck bool
 	// Revert acknowledges settings writes (and pushes the settings) but does not
@@ -111,6 +115,7 @@ type Cam struct {
 	silent    bool          // stop sending anything (simulates a hung camera)
 	frameID   uint16
 	camMS     uint32          // camera uptime clock for frame/audio timestamps
+	sessionID uint32          // the session id given at the last login (0: none yet, 1 is used)
 	sessions  map[uint32]bool // session ids in use (Slots mode)
 	state     State
 	received  []Cmd
@@ -344,7 +349,7 @@ func (c *Cam) handleLogin(conn *net.UDPConn, src netip.AddrPort, dg []byte) {
 	if result == 0 && !c.passwordOK(pw) {
 		result = 3
 	}
-	sid := uint32(1)
+	sid := cmp.Or(c.cfg.SessionID, 1)
 	if result == 0 && c.cfg.Slots > 0 {
 		if sid = c.freeSlotLocked(); sid == 0 {
 			result = 2 // all slots in use
@@ -354,6 +359,7 @@ func (c *Cam) handleLogin(conn *net.UDPConn, src netip.AddrPort, dg []byte) {
 	}
 	if result == 0 {
 		c.client = src
+		c.sessionID = sid
 	}
 	c.mu.Unlock()
 

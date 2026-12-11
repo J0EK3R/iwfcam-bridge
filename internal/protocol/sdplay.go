@@ -102,7 +102,7 @@ func (c *Conn) PlaySDFile(ctx context.Context, name string, opts PlayOptions, on
 	if opts.EndAfter <= 0 {
 		opts.EndAfter = 4 * time.Second
 	}
-	pb := &playback{reasm: newStreamReasm(), frames: make(chan []byte, 64)}
+	pb := &playback{reasm: newStreamReasm(c.s.id), frames: make(chan []byte, 64)}
 	c.play.Store(pb)
 	defer c.play.Store(nil)
 	defer func() { // never leave the camera streaming
