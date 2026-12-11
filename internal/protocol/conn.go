@@ -78,7 +78,8 @@ type Conn struct {
 	// Reader-goroutine state (touched only by readLoop): reassembly of control
 	// datagrams that arrive in reliable frames and their ACK counter.
 	reliable *reliableReasm
-	progress atomic.Uint64 // fragments stored so far (a list read watches it to see that data keeps coming)
+	play     atomic.Pointer[playback] // the running playback (PlaySDFile), nil otherwise
+	progress atomic.Uint64            // fragments stored so far (a list read watches it to see that data keeps coming)
 	acks     uint8
 
 	// opMu serialises the multi-step operations (settings read-modify-write,
@@ -198,6 +199,9 @@ func (c *Conn) readLoop() {
 func (c *Conn) handleReliable(rec []byte) {
 	if !isReliableControl(rec) {
 		return
+	}
+	if pb := c.play.Load(); pb != nil {
+		pb.feed(rec) // playback frames (channel 2); other channels are ignored by it
 	}
 	if c.cap.Load() != nil {
 		// Capture mode already acknowledged every type 3 frame in readLoop.

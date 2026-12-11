@@ -337,3 +337,71 @@ func TestListSDFilesGivesUpWhenNothingArrivesAnymore(t *testing.T) {
 		t.Errorf("took %v: the stall limit did not end the read", time.Since(started))
 	}
 }
+
+func TestPlaySDFileStreamsJPEGsAndStops(t *testing.T) {
+	cam, c := sdCam(t, fakecam.Config{})
+	var frames, bad int
+	seek, speed := uint32(30), uint32(2)
+	err := c.PlaySDFile(context.Background(), "2026-12-09_08-20-13.avi",
+		protocol.PlayOptions{Seek: &seek, Speed: &speed, EndAfter: 2 * time.Second}, func(jpeg []byte, _ time.Time) error {
+			frames++
+			if len(jpeg) < 4 || jpeg[0] != 0xff || jpeg[1] != 0xd8 || jpeg[len(jpeg)-2] != 0xff || jpeg[len(jpeg)-1] != 0xd9 {
+				bad++
+			}
+			if frames == 5 {
+				return errStopTest
+			}
+			return nil
+		})
+	if !errors.Is(err, errStopTest) || frames != 5 || bad != 0 {
+		t.Fatalf("err %v frames %d bad %d", err, frames, bad)
+	}
+	// The playback was stopped: op 5 twice, and the camera stopped sending (it had 120 frames to go).
+	var ops [8]int
+	waitFor(t, "both stop records", func() bool {
+		ops = [8]int{}
+		for _, r := range cam.Received() {
+			if r.Class == 0x0f && r.Sub == 3 && len(r.Payload) == 120 {
+				ops[r.Payload[0]]++
+			}
+		}
+		return ops[5] == 2
+	})
+	if ops[3] != 1 || ops[4] != 2 || ops[5] != 2 || ops[7] != 2 {
+		t.Errorf("ops sent (index = op): %v, want play 1, goto 2, stop 2, speed 2", ops)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if n := cam.PlayFramesSent(); n > 40 {
+		t.Errorf("the camera kept streaming after the stop: %d frames", n)
+	}
+}
+
+var errStopTest = errors.New("enough frames")
+
+func TestPlaySDFileEndsWhenTheRecordingIsOverAndFailsWhenNothingComes(t *testing.T) {
+	_, c := sdCam(t, fakecam.Config{SDPlayFrames: 6})
+	frames := 0
+	if err := c.PlaySDFile(context.Background(), "2026-12-09_08-20-13.avi", protocol.PlayOptions{EndAfter: 400 * time.Millisecond},
+		func([]byte, time.Time) error { frames++; return nil }); err != nil || frames != 6 {
+		t.Errorf("err %v frames %d", err, frames)
+	}
+	// A recording the camera does not play: no stream, a clean error after the request was repeated once.
+	cam, c2 := sdCam(t, fakecam.Config{})
+	err := c2.PlaySDFile(context.Background(), "2000-01-01_00-00-00.avi", protocol.PlayOptions{FirstFrameWait: 300 * time.Millisecond},
+		func([]byte, time.Time) error { return nil })
+	if !errors.Is(err, protocol.ErrPlaybackNoData) {
+		t.Errorf("err %v", err)
+	}
+	plays := 0
+	for _, r := range cam.Received() {
+		if r.Class == 0x0f && r.Sub == 3 && len(r.Payload) == 120 && r.Payload[0] == 3 {
+			plays++
+		}
+	}
+	if plays != 2 {
+		t.Errorf("%d play requests, want 2", plays)
+	}
+	if err := c2.PlaySDFile(context.Background(), "../x.avi", protocol.PlayOptions{}, nil); !errors.Is(err, protocol.ErrBadValue) {
+		t.Errorf("bad name: %v", err)
+	}
+}

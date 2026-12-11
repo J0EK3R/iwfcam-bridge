@@ -464,3 +464,45 @@ func TestSDListManyRecordingsAcrossFragments(t *testing.T) {
 		t.Errorf("code %d %v count %d declared %d err %q", code, err, got.Count, got.Declared, errs)
 	}
 }
+
+func TestSDPlayStreamsMJPEGToStdout(t *testing.T) {
+	cam := newFake(t, fakecam.Config{SDPlayFrames: 8})
+	code, out, errs := subcli(t, cam, "sdcard", "play", "2026-12-09_08-20-13.avi", "--ip", "127.0.0.1", "--output", "-", "--end-after", "500ms", "--seek", "10", "--speed", "2")
+	if code != 0 || !strings.Contains(errs, "playback ended after 8 frames") {
+		t.Fatalf("code %d err %q", code, errs)
+	}
+	if n := strings.Count(out, "\xff\xd8"); n < 8 || strings.Count(out, "\xff\xd9") < 8 {
+		t.Errorf("%d JPEG frames on stdout, want 8", n)
+	}
+	ops := map[byte]int{}
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		ops = map[byte]int{}
+		for _, r := range cam.Received() {
+			if r.Class == 0x0f && r.Sub == 3 && len(r.Payload) == 120 {
+				ops[r.Payload[0]]++
+			}
+		}
+		if ops[5] == 2 {
+			break
+		}
+	}
+	if ops[3] != 1 || ops[4] != 2 || ops[5] != 2 || ops[7] != 2 || ops[2] != 0 {
+		t.Errorf("ops %v: want play 1, goto 2, stop 2, speed 2 and never delete", ops)
+	}
+}
+
+func TestSDPlayNeedsAnOutputAndAKnownRecording(t *testing.T) {
+	cam := newFake(t, fakecam.Config{})
+	before := sdSent(cam, 0x0f, 3)
+	for _, args := range [][]string{
+		{"sdcard", "play", "2026-12-09_08-20-13.avi"},
+		{"sdcard", "play", "2000-01-01_00-00-00.avi", "--output", "-"},
+	} {
+		if code, _, _ := subcli(t, cam, append(args, "--ip", "127.0.0.1")...); code != exitConfig {
+			t.Errorf("%v: code %d", args, code)
+		}
+	}
+	if sdSent(cam, 0x0f, 3) != before {
+		t.Error("a refused play reached the camera")
+	}
+}

@@ -2,7 +2,8 @@
 //
 //	sdcard download <name> [--out FILE] [--force] [--seconds N] [--dump-raw FILE]
 //	sdcard thumb    <name> [--seconds N] [--dump-raw FILE]
-//	sdcard play     <name> [--op play|goto|stop|pause|speed] [--arg N] [--seconds N] [--dump-raw FILE]
+//	sdcard play     <name> --output <rtsp-url | -> [--seek N] [--speed N] [--dump-raw FILE]
+//	sdcard play     <name> --dump-raw FILE [--op play|goto|stop|pause|speed] [--arg N] [--seconds N]
 //
 // They are READ-ONLY towards the card. download fetches the whole recording
 // (0x0f/6 requests answered by 0x0f/7 chunks, see internal/protocol/sddownload.go)
@@ -10,7 +11,9 @@
 // it atomically; --dump-raw additionally records every datagram. thumb and play
 // only RECORD what the camera sends (--dump-raw writes every received datagram
 // unchanged, a summary of the record kinds is printed); the thumbnail request is
-// not implemented by the camera tested. The recording name is checked against a
+// not implemented by the camera tested. play with --output streams the recording as Motion-JPEG
+// to an RTSP server (go2rtc) or to stdout (see internal/protocol/sdplay.go); play with only
+// --dump-raw is the diagnostic capture. The recording name is checked against a
 // fresh list first; the delete op of 0x0f/3 cannot be built.
 //
 // Exit codes: 0 something was received, 1 the camera delivered nothing (or no
@@ -18,15 +21,21 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"image/jpeg"
 	"io"
+	"log/slog"
 	"os"
 	"sort"
 	"strings"
 	"time"
 
+	"iwfcam-bridge/internal/media"
+	"iwfcam-bridge/internal/output"
 	"iwfcam-bridge/internal/protocol"
 )
 
@@ -52,7 +61,9 @@ func captureArgs(args []string) (string, []string) {
 // sdCaptureCmd runs download, thumb or play.
 func sdCaptureCmd(ctx context.Context, action string, args []string, lookup func(string) (string, bool), stdout, stderr io.Writer) int {
 	name, rest := captureArgs(args)
-	var dump, opName, out string
+	var dump, opName, out, output string
+	var seek, speed int64
+	var endAfter time.Duration
 	var force bool
 	var seconds float64
 	var arg uint
@@ -72,7 +83,11 @@ func sdCaptureCmd(ctx context.Context, action string, args []string, lookup func
 			fs.BoolVar(&force, "force", false, "overwrite an existing output file")
 		case "play":
 			fs.StringVar(&opName, "op", "play", "playback operation: play, goto, stop, pause or speed")
-			fs.UintVar(&arg, "arg", 0, "operation argument (play: start time, goto: position, pause: flag, speed: value)")
+			fs.UintVar(&arg, "arg", 0, "capture mode: operation argument (play: start time, goto: position, pause: flag, speed: value)")
+			fs.StringVar(&output, "output", "", "stream the recording to this RTSP URL, or '-' for Motion-JPEG on stdout")
+			fs.Int64Var(&seek, "seek", -1, "streaming: jump to this position after the start (goto, unit not verified)")
+			fs.DurationVar(&endAfter, "end-after", 4*time.Second, "streaming: the playback is over when no frame arrived for this long")
+			fs.Int64Var(&speed, "speed", -1, "streaming: playback speed value (unit not verified)")
 		}
 	})
 	if sc == nil {
@@ -80,6 +95,10 @@ func sdCaptureCmd(ctx context.Context, action string, args []string, lookup func
 	}
 	if name == "" || !protocol.ValidRecordingName(name) {
 		fmt.Fprintf(stderr, "iwfcam-bridge sdcard %s: give a recording name like 2024-01-01_12-00-00.avi first (see sdcard list)\n", action)
+		return exitConfig
+	}
+	if action == "play" && output == "" && dump == "" {
+		fmt.Fprintln(stderr, "iwfcam-bridge sdcard play: give --output <rtsp-url | -> to stream (or --dump-raw FILE to only record)")
 		return exitConfig
 	}
 	if action != "download" && (seconds <= 0 || seconds > 600) || seconds < 0 || seconds > 3600 {
@@ -129,6 +148,12 @@ func sdCaptureCmd(ctx context.Context, action string, args []string, lookup func
 			conn.EnableCapture(dumpFile)
 		}
 		return sdDownload(ctx, conn, name, int64(list.Files[index].Size), out, force, seconds, asJSON, stdout, stderr)
+	}
+	if action == "play" && output != "" {
+		if dumpFile != nil {
+			conn.EnableCapture(dumpFile)
+		}
+		return sdStream(ctx, conn, sc.log, name, output, seek, speed, endAfter, stdout, stderr)
 	}
 	var reqs [][]byte
 	var gap time.Duration
@@ -279,5 +304,49 @@ func sdDownload(ctx context.Context, conn *protocol.Conn, name string, size int6
 	} else {
 		fmt.Fprintf(stdout, "saved %s (%d bytes) in %.1f s\n", out, size, sum.Seconds)
 	}
+	return exitOK
+}
+
+// sdStream plays the recording and writes its JPEG frames to the output (an RTSP URL or "-" for
+// Motion-JPEG on stdout) until the recording ends or the process is stopped. Exit 0 when frames were
+// played, 1 when the camera delivered no playback stream, 2 for an output that cannot be opened.
+func sdStream(ctx context.Context, conn *protocol.Conn, log *slog.Logger, name, target string, seek, speed int64, endAfter time.Duration, stdout, stderr io.Writer) int {
+	var sink output.Sink
+	var err error
+	if target == "-" {
+		sink = output.NewStdout(stdout)
+	} else if sink, err = output.NewRTSP(output.RTSPOptions{URL: target, Logger: log}); err != nil {
+		fmt.Fprintln(stderr, "iwfcam-bridge sdcard play: cannot open the output:", err)
+		return exitConfig
+	}
+	defer sink.Close()
+	opts := protocol.PlayOptions{EndAfter: endAfter}
+	if seek >= 0 {
+		v := uint32(seek)
+		opts.Seek = &v
+	}
+	if speed >= 0 {
+		v := uint32(speed)
+		opts.Speed = &v
+	}
+	started := time.Now()
+	frames := 0
+	err = conn.PlaySDFile(ctx, name, opts, func(frame []byte, at time.Time) error {
+		w, h := 640, 480
+		if cfg, derr := jpeg.DecodeConfig(bytes.NewReader(frame)); derr == nil {
+			w, h = cfg.Width, cfg.Height
+		}
+		frames++
+		return sink.WriteVideo(media.Video{Codec: media.CodecMJPEG, Data: frame, PTS: at.Sub(started), Width: w, Height: h})
+	})
+	switch {
+	case errors.Is(err, protocol.ErrPlaybackNoData):
+		fmt.Fprintln(stderr, "iwfcam-bridge sdcard play: the camera does not deliver a playback stream (not every firmware supports it)")
+		return exitRuntime
+	case err != nil:
+		fmt.Fprintln(stderr, "iwfcam-bridge sdcard play:", err)
+		return exitRuntime
+	}
+	fmt.Fprintf(stderr, "playback ended after %d frames\n", frames)
 	return exitOK
 }

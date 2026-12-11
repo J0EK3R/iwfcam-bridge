@@ -64,6 +64,7 @@ type Config struct {
 	SDDropFirstFragment  bool          // lose the last fragment of the first list transmission
 	SDFormatDelay        time.Duration // time until a format wipes the card
 	SDLossPercent        int           // with SDLossy: the share of lost fragments per repetition (default 35)
+	SDPlayFrames         int           // playback frames the camera streams before it stops by itself (default 120)
 	SDLossy              bool          // every repetition of a long list loses about a third of the fragments, other ones each time
 	SDNeverComplete      bool          // lose the last fragment of every transmission: the list never completes
 	SDDownloadNoData     bool          // never answer a download request

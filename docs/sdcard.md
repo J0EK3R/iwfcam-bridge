@@ -117,17 +117,26 @@ field inside the AVI header is an oversized placeholder and is not used. A chunk
 AVI header are checked before the file is renamed atomically, and a failed download leaves no file. An existing target
 needs `--force`. With `--dump-raw` every received datagram is also written to a file.
 
-## Thumbnails and playback
+## Playback (streaming)
 
-The thumbnail request (0x0f/8) is not implemented by the camera firmware tested: it never answers, so it is not
-offered (`sdcard thumb` only records what arrives). `sdcard play <name> [--op play|goto|stop|pause|speed] [--arg N]
-[--seconds N] [--dump-raw FILE]` records the playback replies for analysis; the delete operation cannot be built. Exit 1
-means the camera delivered nothing.
+`iwfcam-bridge sdcard play <name> --output <rtsp-url | -> [--seek N] [--speed N] [--end-after 4s] [--dump-raw FILE]`
+streams a recording like the live stream: `--output rtsp://...` publishes it to go2rtc (or any RTSP server), `--output -`
+writes Motion-JPEG to stdout. The recording name is checked against a fresh list first. Playback is started with class
+0x0f sub 3 op 3; the camera sends the recording at about 12 frames per second as reliable frames of channel 2 (one JPEG
+per message, reassembled per message id, every frame acknowledged) plus a few class 0x0f sub 5 control records. The JPEG is
+located inside each message (SOI within the first 64 bytes up to the last EOI). When no frame arrives for `--end-after`
+(default 4 s) the recording is over; Ctrl-C ends it earlier. The playback is always stopped with op 5 (sent twice). If
+the camera does not start streaming within a few seconds (not every firmware does), the command fails with exit 1 instead
+of hanging. `--seek N` sends op 4 (goto, position N) and `--speed N` op 7 (speed N) right after the start; **the units of
+both are not verified**. The delete operation cannot be built.
 
-## Reboot
+`sdcard play <name> --dump-raw FILE` (without `--output`) is the diagnostic capture: `--op play|goto|stop|pause|speed`,
+`--arg N` and `--seconds N` send one operation and record every datagram.
 
-`iwfcam-bridge reboot --ip CAMERA` sends control class 0x50 (sub 0, empty) twice, 200 ms apart; there is no reply. The
-camera restarts and its UDP session port changes, so search again before the next command.
+## Thumbnails
+
+The thumbnail request (0x0f/8) is not implemented by the camera firmware tested: it never answers, so it is not offered
+(`sdcard thumb` only records what arrives). Exit 1 means the camera delivered nothing.
 
 ## Validation script for the unverified writes
 

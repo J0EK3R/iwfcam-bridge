@@ -69,6 +69,8 @@ type sdModel struct {
 	listIDs                     map[uint16]bool // low 16 bits of the list packet ids sent
 	acked                       map[uint16]bool // list ids the client acknowledged
 	formatCount                 int
+	playStop                    chan struct{}   // closed to stop the running playback stream
+	playFrames                  int             // frames sent by playbacks so far
 	dropped                     map[string]bool // download chunks whose first reply was withheld
 }
 
@@ -268,9 +270,9 @@ func (c *Cam) listDatagramLocked(files []SDFile) []byte {
 // 0x00030001, pktid = message id | fragment index << 16, this fragment's length, the
 // fragment count, a reserved 0, the total payload length (repeated on every fragment),
 // then the fragment's data.
-func reliableFrame(msg uint32, index, count, total int, data []byte) []byte {
+func reliableFrame(channel, msg uint32, index, count, total int, data []byte) []byte {
 	b := make([]byte, 0, 36+len(data))
-	for _, v := range []uint32{1, 0x00030001, msg | uint32(index)<<16, uint32(len(data)), uint32(count), 0, uint32(total)} {
+	for _, v := range []uint32{channel, 0x00030001, msg | uint32(index)<<16, uint32(len(data)), uint32(count), 0, uint32(total)} {
 		b = binary.LittleEndian.AppendUint32(b, v)
 	}
 	return record(3, append(b, data...))
@@ -318,7 +320,7 @@ func (c *Cam) sendListRounds(conn *net.UDPConn, dst netip.AddrPort, dg []byte) {
 		var frames [][]byte
 		count := (len(dg) + frag - 1) / frag
 		for i := 0; i < count; i++ {
-			frames = append(frames, reliableFrame(pktid&0xffff, i, count, len(dg), dg[i*frag:min((i+1)*frag, len(dg))]))
+			frames = append(frames, reliableFrame(1, pktid&0xffff, i, count, len(dg), dg[i*frag:min((i+1)*frag, len(dg))]))
 		}
 		lose := len(frames) > 1 && (c.cfg.SDNeverComplete || (c.cfg.SDDropFirstFragment && round == 0))
 		if c.cfg.SDLossy && len(frames) > 1 { // every repetition loses other fragments, never all of them
@@ -392,9 +394,17 @@ func (c *Cam) captureReplyLocked(conn *net.UDPConn, dst netip.AddrPort, sub uint
 			c.sendControlLocked(conn, dst, typeControl, 0x0f, 8, TestJPEG(1))
 		}
 	case sub == 3 && len(p) == 120:
-		if le.Uint32(p) == 3 && known(string(p[0x0c:0x0c+indexNUL(p[0x0c:0x30])])) {
-			for i := 0; i < 3; i++ {
-				c.sendControlLocked(conn, dst, typeControl, 0x0f, 5, make([]byte, 200))
+		switch le.Uint32(p) {
+		case 3: // play: stream the recording until stopped (or the fake's 120 frames are out)
+			if known(string(p[0x0c:0x0c+indexNUL(p[0x0c:0x30])])) && c.sd.playStop == nil && !c.closed {
+				c.sd.playStop = make(chan struct{})
+				c.wg.Add(1)
+				go c.streamPlayback(conn, dst, c.sd.playStop)
+			}
+		case 5: // stop
+			if c.sd.playStop != nil {
+				close(c.sd.playStop)
+				c.sd.playStop = nil
 			}
 		}
 	}
@@ -459,4 +469,48 @@ func (c *Cam) downloadChunkLocked(conn *net.UDPConn, dst netip.AddrPort, name st
 	binary.LittleEndian.PutUint32(chunk[0x68:], uint32(n))
 	copy(chunk[0x6c:], file[offset:offset+n])
 	c.sendControlLocked(conn, dst, typeControl, 0x0f, 7, chunk)
+}
+
+// PlayFramesSent returns how many playback frames the camera has sent so far.
+func (c *Cam) PlayFramesSent() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.sd.playFrames
+}
+
+// streamPlayback sends a made-up playback like the camera: one JPEG per message of the reliable
+// layer on channel 2, fragmented to 0x408 bytes (a 16 byte header in front of the JPEG and a 5 byte
+// trailer behind it), a class 0x0f sub 5 control record first, 25 ms apart, until stopped or 120
+// frames were sent.
+func (c *Cam) streamPlayback(conn *net.UDPConn, dst netip.AddrPort, stop chan struct{}) {
+	defer c.wg.Done()
+	c.mu.Lock()
+	c.sendControlLocked(conn, dst, typeControl, 0x0f, 5, make([]byte, 40))
+	c.mu.Unlock()
+	frames := c.cfg.SDPlayFrames
+	if frames <= 0 {
+		frames = 120
+	}
+	for i := 0; i < frames; i++ {
+		select {
+		case <-stop:
+			return
+		case <-time.After(25 * time.Millisecond):
+		}
+		jpg := TestJPEG(i)
+		msg := append(append(make([]byte, 16), jpg...), 0, byte(len(jpg)), byte(len(jpg)>>8), 0, 0)
+		c.mu.Lock()
+		if c.closed {
+			c.mu.Unlock()
+			return
+		}
+		c.sd.pktBase++
+		id := c.sd.pktBase & 0xffff
+		c.sd.playFrames++
+		c.mu.Unlock()
+		count := (len(msg) + 0x407) / 0x408
+		for k := 0; k < count; k++ {
+			c.write(conn, dst, reliableFrame(2, id, k, count, len(msg), msg[k*0x408:min((k+1)*0x408, len(msg))]))
+		}
+	}
 }

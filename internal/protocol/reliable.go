@@ -38,7 +38,10 @@ const (
 	reliableClassifyLen = 0x20
 	// reliableControlChannel is the channel of control replies; the stream uses another.
 	reliableControlChannel = 1
-	reliableMaxFragments   = 1024
+	// reliableStreamChannel is the channel of the playback stream: one JPEG frame per message.
+	reliableStreamChannel = 2
+	reliableStreamDone    = 256 // finished stream message ids remembered (a message is acknowledged, not repeated)
+	reliableMaxFragments  = 1024
 	// maxReliableDatagram is the firmware's per-message cap (0xd1a0) plus slack
 	// for the datagram header; larger announcements are rejected.
 	maxReliableDatagram = 0xd1a0 + 0x40
@@ -58,7 +61,7 @@ func reliableAckID(rec []byte) uint16 { return uint16(binary.LittleEndian.Uint32
 
 // listKey identifies one list: repetitions with the same total length and fragment
 // count carry the same fragments.
-type listKey struct{ total, count int }
+type listKey struct{ total, count, msg int } // msg is 0 except for a per-message (stream) reassembler
 
 // pendingPacket collects the fragments of one list across its repetitions.
 type pendingPacket struct {
@@ -68,13 +71,32 @@ type pendingPacket struct {
 
 // reliableReasm reassembles control datagrams from fragments merged across repetitions.
 type reliableReasm struct {
-	pending map[listKey]*pendingPacket
-	stored  uint64 // fragments stored so far (new indices only): the progress of a transfer
+	channel    uint32 // the channel this reassembler takes
+	perMessage bool   // collect per message id (stream frames) instead of merging repetitions (lists)
+	pending    map[listKey]*pendingPacket
+	done       []uint32 // finished message ids (per-message mode only)
+	stored     uint64   // fragments stored so far (new indices only): the progress of a transfer
 }
 
 // newReliableReasm returns an empty reassembler.
 func newReliableReasm() *reliableReasm {
-	return &reliableReasm{pending: map[listKey]*pendingPacket{}}
+	return &reliableReasm{channel: reliableControlChannel, pending: map[listKey]*pendingPacket{}}
+}
+
+// newStreamReasm returns a reassembler for the playback stream: channel 2, every message is one
+// frame, fragments are collected per message id (frames of the same size must not be mixed).
+func newStreamReasm() *reliableReasm {
+	return &reliableReasm{channel: reliableStreamChannel, perMessage: true, pending: map[listKey]*pendingPacket{}}
+}
+
+// finished reports whether a stream message id was delivered already.
+func (r *reliableReasm) finished(msg uint32) bool {
+	for _, d := range r.done {
+		if d == msg {
+			return true
+		}
+	}
+	return false
 }
 
 // expire drops collections that got no fragment for a long time.
@@ -107,8 +129,8 @@ func (r *reliableReasm) Add(rec []byte, now time.Time) []byte {
 		return nil
 	}
 	le := binary.LittleEndian
-	if le.Uint32(rec[0x08:]) != reliableControlChannel {
-		return nil // the live / playback stream shares the subtype
+	if le.Uint32(rec[0x08:]) != r.channel {
+		return nil // another channel shares the subtype
 	}
 	r.expire(now)
 	pktid := le.Uint32(rec[0x10:])
@@ -118,7 +140,13 @@ func (r *reliableReasm) Add(rec []byte, now time.Time) []byte {
 		total <= 0 || total > maxReliableDatagram || len(rec)-reliableHeaderLen < fraglen {
 		return nil
 	}
-	key := listKey{total, count}
+	key := listKey{total: total, count: count}
+	if r.perMessage {
+		if r.finished(pktid & 0xffff) {
+			return nil
+		}
+		key.msg = int(pktid & 0xffff)
+	}
 	p := r.pending[key]
 	if p == nil {
 		for len(r.pending) >= reliableMaxPending { // bound the memory a flood can use
@@ -142,6 +170,12 @@ func (r *reliableReasm) Add(rec []byte, now time.Time) []byte {
 	}
 	if len(dg) != total {
 		return nil // the lengths do not add up: start again with the next repetition
+	}
+	if r.perMessage {
+		r.done = append(r.done, pktid&0xffff)
+		if len(r.done) > reliableStreamDone {
+			r.done = r.done[1:]
+		}
 	}
 	return dg
 }
