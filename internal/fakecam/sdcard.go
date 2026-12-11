@@ -30,7 +30,8 @@ import (
 type SDFile struct {
 	Name       string
 	Start, End uint32 // camera local wall clock as time_t
-	Size       uint32 // bytes
+	Size       uint32 // the Size field of the list (like the real camera it may be far smaller than the file)
+	DataSize   uint32 // the real length of the file; 0 = Size
 }
 
 // SampleSDFiles returns the six 180 second clips of the documented sample list.
@@ -427,13 +428,18 @@ func indexNUL(b []byte) int {
 // FakeFileBytes returns the deterministic content of a fake recording: an AVI header
 // with a placeholder RIFF size, then a repeating pattern.
 func FakeFileBytes(name string, size uint32) []byte {
+	return fakeFile(name, size, size-8)
+}
+
+// fakeFile builds the content with the given value in the RIFF size field.
+func fakeFile(name string, size, riff uint32) []byte {
 	b := make([]byte, size)
 	for i := range b {
 		b[i] = byte(i*7 + len(name))
 	}
 	if size >= 12 {
 		copy(b, "RIFF")
-		binary.LittleEndian.PutUint32(b[4:], 51<<20) // oversized placeholder, as on the real camera
+		binary.LittleEndian.PutUint32(b[4:], riff)
 		copy(b[8:], "AVI ")
 	}
 	return b
@@ -459,19 +465,32 @@ func (c *Cam) downloadChunkLocked(conn *net.UDPConn, dst netip.AddrPort, name st
 	var size uint32
 	for _, f := range c.sd.files {
 		if f.Name == name {
-			size = f.Size
+			size = cmp.Or(f.DataSize, f.Size)
 		}
 	}
-	if offset < 0 || offset >= int(size) {
+	if size == 0 || offset < 0 {
 		return
 	}
+	riff := size - 8
+	if c.cfg.SDDownloadRIFFSet {
+		riff = c.cfg.SDDownloadRIFF
+	}
 	n := min(896, int(size)-offset)
-	file := FakeFileBytes(name, size)
-	chunk := make([]byte, 0x6c+n)
+	chunk := make([]byte, 0x6c+max(n, 0))
 	copy(chunk, name)
 	binary.LittleEndian.PutUint32(chunk[0x64:], uint32(offset))
+	switch {
+	case offset >= int(size) && c.cfg.SDDownloadEndless: // a camera that never ends: zeros forever
+		n = 896
+		chunk = append(chunk, make([]byte, n)...)
+	case offset >= int(size) && c.cfg.SDDownloadEOF: // the end of the file: a chunk of length 0
+		n = 0
+	case offset >= int(size):
+		return
+	default:
+		copy(chunk[0x6c:], fakeFile(name, size, riff)[offset:offset+n])
+	}
 	binary.LittleEndian.PutUint32(chunk[0x68:], uint32(n))
-	copy(chunk[0x6c:], file[offset:offset+n])
 	c.sendControlLocked(conn, dst, typeControl, 0x0f, 7, chunk)
 }
 

@@ -506,3 +506,17 @@ func TestSDPlayNeedsAnOutputAndAKnownRecording(t *testing.T) {
 		t.Error("a refused play reached the camera")
 	}
 }
+
+func TestSDDownloadIgnoresTheSmallListSize(t *testing.T) {
+	const name = "2024-01-01_12-00-00.avi"
+	cam := newFake(t, fakecam.Config{SDFiles: []fakecam.SDFile{{Name: name, Start: 1796804414, End: 1796804594, Size: 4321, DataSize: 120_000}}})
+	out := filepath.Join(t.TempDir(), "clip.avi")
+	code, so, errs := subcli(t, cam, "sdcard", "download", name, "--ip", "127.0.0.1", "--out", out)
+	if code != 0 || !strings.Contains(so, "120000 bytes") {
+		t.Fatalf("code %d out %q err %q", code, so, errs)
+	}
+	got, _ := os.ReadFile(out)
+	if string(got) != string(fakecam.FakeFileBytes(name, 120_000)) {
+		t.Errorf("downloaded %d bytes, want the whole 120000", len(got))
+	}
+}

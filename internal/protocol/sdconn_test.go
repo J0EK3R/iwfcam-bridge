@@ -433,3 +433,96 @@ func TestListAndPlaybackWorkWithEverySessionID(t *testing.T) {
 		}
 	}
 }
+
+// memFile is an io.WriterAt that grows (the length of a download is not known beforehand).
+type memFile struct{ b []byte }
+
+func (m *memFile) WriteAt(p []byte, off int64) (int, error) {
+	if need := int(off) + len(p); need > len(m.b) {
+		m.b = append(m.b, make([]byte, need-len(m.b))...)
+	}
+	return copy(m.b[off:], p), nil
+}
+
+// recording is a fake recording of dataSize bytes whose list Size is much smaller, like on the camera.
+func recording(dataSize uint32) []fakecam.SDFile {
+	return []fakecam.SDFile{{Name: "2024-01-01_12-00-00.avi", Start: 1796804414, End: 1796804594, Size: 4321, DataSize: dataSize}}
+}
+
+const recName = "2024-01-01_12-00-00.avi"
+
+// TestDownloadRunsToTheRIFFSizeNotTheListSize is the regression test of the 1 second clips: the Size of the
+// list (4321) is far smaller than the file; the download must run to the length in the AVI header.
+func TestDownloadRunsToTheRIFFSizeNotTheListSize(t *testing.T) {
+	_, c := sdCam(t, fakecam.Config{SDFiles: recording(300_000)})
+	var out memFile
+	var lastTotal int64
+	n, err := c.DownloadSDFile(context.Background(), recName, &out, func(done, total int64) { lastTotal = total }, protocol.DownloadOptions{})
+	if err != nil || n != 300_000 || int64(len(out.b)) != n || lastTotal != 300_000 {
+		t.Fatalf("n %d err %v len %d total %d", n, err, len(out.b), lastTotal)
+	}
+	if string(out.b) != string(fakecam.FakeFileBytes(recName, 300_000)) {
+		t.Error("the content differs from the camera's file")
+	}
+	if err := protocol.VerifyAVI(out.b); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestDownloadAsksAgainForLostReplies(t *testing.T) {
+	cam, c := sdCam(t, fakecam.Config{SDFiles: recording(20_000), SDDownloadDropFirst: true})
+	var out memFile
+	n, err := c.DownloadSDFile(context.Background(), recName, &out, nil, protocol.DownloadOptions{ChunkWait: 80 * time.Millisecond})
+	if err != nil || n != 20_000 {
+		t.Fatalf("n %d err %v", n, err)
+	}
+	if got := sdCount(cam, 0x0f, 6); got < 2*23 {
+		t.Errorf("%d requests: every chunk should have been asked for twice", got)
+	}
+}
+
+// TestDownloadEndsAtEOFWhenTheHeaderCannotBeTrusted: a RIFF size of 0 (or one far larger than the data, as for
+// a clip that is still being recorded) falls back to the end of the file, a chunk of length 0.
+func TestDownloadEndsAtEOFWhenTheHeaderCannotBeTrusted(t *testing.T) {
+	for name, cfg := range map[string]fakecam.Config{
+		"riff 0":                {SDDownloadRIFFSet: true, SDDownloadRIFF: 0},
+		"riff larger than data": {SDDownloadRIFFSet: true, SDDownloadRIFF: 150_000},
+		"riff absurd":           {SDDownloadRIFFSet: true, SDDownloadRIFF: 0xfff00000},
+	} {
+		cfg.SDFiles, cfg.SDDownloadEOF = recording(30_000), true
+		_, c := sdCam(t, cfg)
+		var out memFile
+		n, err := c.DownloadSDFile(context.Background(), recName, &out, nil, protocol.DownloadOptions{})
+		if err != nil || n != 30_000 {
+			t.Errorf("%s: n %d err %v", name, n, err)
+		}
+	}
+}
+
+// TestDownloadStopsAtTheCap: a camera that never ends (zeros after the data, no usable header) is stopped.
+func TestDownloadStopsAtTheCap(t *testing.T) {
+	_, c := sdCam(t, fakecam.Config{SDFiles: recording(5_000), SDDownloadRIFFSet: true, SDDownloadEndless: true})
+	var out memFile
+	n, err := c.DownloadSDFile(context.Background(), recName, &out, nil, protocol.DownloadOptions{MaxBytes: 20_000})
+	if !errors.Is(err, protocol.ErrDownloadTooLarge) || n > 20_000+896 {
+		t.Errorf("n %d err %v", n, err)
+	}
+}
+
+func TestDownloadErrors(t *testing.T) {
+	_, c := sdCam(t, fakecam.Config{SDFiles: recording(5_000), SDDownloadNoData: true})
+	var out memFile
+	if _, err := c.DownloadSDFile(context.Background(), recName, &out, nil, protocol.DownloadOptions{ChunkWait: 50 * time.Millisecond, Retries: 1}); !errors.Is(err, protocol.ErrNoData) {
+		t.Errorf("no data: %v", err)
+	}
+	_, c2 := sdCam(t, fakecam.Config{SDFiles: recording(30_000), SDDownloadLose: true, SDDownloadLoseOffset: 896 * 3})
+	if _, err := c2.DownloadSDFile(context.Background(), recName, &out, nil, protocol.DownloadOptions{ChunkWait: 50 * time.Millisecond, Retries: 1}); !errors.Is(err, protocol.ErrDownloadStalled) {
+		t.Errorf("lost chunk: %v", err)
+	}
+	if _, err := c.DownloadSDFile(context.Background(), "../x.avi", &out, nil, protocol.DownloadOptions{}); err == nil {
+		t.Error("bad name accepted")
+	}
+	if protocol.VerifyAVI([]byte("RIFF....WAVE")) == nil {
+		t.Error("a WAVE accepted as AVI")
+	}
+}

@@ -71,6 +71,10 @@ type Config struct {
 	SDPlayFrames         int           // playback frames the camera streams before it stops by itself (default 120)
 	SDLossy              bool          // every repetition of a long list loses about a third of the fragments, other ones each time
 	SDNeverComplete      bool          // lose the last fragment of every transmission: the list never completes
+	SDDownloadRIFFSet    bool          // use SDDownloadRIFF as the RIFF size field of the fake files (default: size - 8)
+	SDDownloadRIFF       uint32        // the RIFF size field written when SDDownloadRIFFSet
+	SDDownloadEOF        bool          // answer a request at or beyond the end of the file with a chunk of length 0
+	SDDownloadEndless    bool          // never end: answer requests beyond the end with 896 zero bytes
 	SDDownloadNoData     bool          // never answer a download request
 	SDDownloadLoseOffset int           // never answer the download request at this offset (-1 = none, set SDDownloadLose)
 	SDDownloadLose       bool          // enable SDDownloadLoseOffset

@@ -147,7 +147,7 @@ func sdCaptureCmd(ctx context.Context, action string, args []string, lookup func
 		if dumpFile != nil {
 			conn.EnableCapture(dumpFile)
 		}
-		return sdDownload(ctx, conn, name, int64(list.Files[index].Size), out, force, seconds, asJSON, stdout, stderr)
+		return sdDownload(ctx, conn, name, out, force, seconds, asJSON, stdout, stderr)
 	}
 	if action == "play" && output != "" {
 		if dumpFile != nil {
@@ -248,7 +248,7 @@ type downloadSummary struct {
 
 // sdDownload fetches the recording into <out>.part, checks the size and the AVI header
 // and renames it to out. Exit 0 done, 1 camera did not deliver / failed, 2 usage.
-func sdDownload(ctx context.Context, conn *protocol.Conn, name string, size int64, out string, force bool, seconds float64, asJSON bool, stdout, stderr io.Writer) int {
+func sdDownload(ctx context.Context, conn *protocol.Conn, name string, out string, force bool, seconds float64, asJSON bool, stdout, stderr io.Writer) int {
 	if out == "" {
 		out = name
 	}
@@ -271,24 +271,33 @@ func sdDownload(ctx context.Context, conn *protocol.Conn, name string, size int6
 	started := time.Now()
 	lastPct := -1
 	progress := func(done, total int64) {
+		if total <= 0 { // the length is not known (yet): report every 256 kB
+			if int(done/(256<<10)) != lastPct {
+				lastPct = int(done / (256 << 10))
+				fmt.Fprintf(stderr, "%s: %d bytes\n", name, done)
+			}
+			return
+		}
 		if pct := int(done * 100 / total); pct/10 != lastPct/10 || done == total {
 			lastPct = pct
 			fmt.Fprintf(stderr, "%s: %d%% (%d of %d bytes)\n", name, pct, done, total)
 		}
 	}
 	opts := protocol.DownloadOptions{Total: time.Duration(seconds * float64(time.Second))}
-	if err := conn.DownloadSDFile(ctx, name, size, f, progress, opts); err != nil {
+	written, err := conn.DownloadSDFile(ctx, name, f, progress, opts)
+	if err != nil {
 		return fail(exitRuntime, err)
 	}
 	head := make([]byte, 12)
-	if _, err := f.ReadAt(head, 0); err != nil && size >= 12 {
+	if _, err := f.ReadAt(head, 0); err != nil {
 		return fail(exitRuntime, err)
 	}
 	if err := protocol.VerifyAVI(head); err != nil {
 		return fail(exitRuntime, err)
 	}
-	if st, err := f.Stat(); err != nil || st.Size() != size {
-		return fail(exitRuntime, fmt.Errorf("size mismatch: got %d bytes, the list says %d", st.Size(), size))
+	// The Size of the recordings list is not the file length (it is far too small), so it is not checked.
+	if st, err := f.Stat(); err != nil || st.Size() != written {
+		return fail(exitRuntime, fmt.Errorf("size mismatch: the file has %d bytes, %d were received", st.Size(), written))
 	}
 	if err := f.Close(); err != nil {
 		return fail(exitRuntime, err)
@@ -298,11 +307,11 @@ func sdDownload(ctx context.Context, conn *protocol.Conn, name string, size int6
 		fmt.Fprintln(stderr, "iwfcam-bridge sdcard download:", err)
 		return exitRuntime
 	}
-	sum := downloadSummary{Name: name, Out: out, Bytes: size, Seconds: time.Since(started).Seconds()}
+	sum := downloadSummary{Name: name, Out: out, Bytes: written, Seconds: time.Since(started).Seconds()}
 	if asJSON {
 		_ = encodeJSON(stdout, sum)
 	} else {
-		fmt.Fprintf(stdout, "saved %s (%d bytes) in %.1f s\n", out, size, sum.Seconds)
+		fmt.Fprintf(stdout, "saved %s (%d bytes) in %.1f s\n", out, written, sum.Seconds)
 	}
 	return exitOK
 }

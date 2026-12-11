@@ -111,8 +111,11 @@ from a real camera: `0x001FFFFF 0x00000000 0xFFFFE000` = on 19:15, off 05:15.
 `sdcard download <name> [--out FILE] [--force] [--seconds N] [--dump-raw FILE]` saves a recording (read-only towards the
 card). The request is class 0x0f sub 6 with `{name[0x64], u32 offset}`; the camera answers with ONE chunk per request,
 a type 1 record of class 0x0f sub 7 `{name[0x64], u32 offset, u32 len, data[len]}` (896 data bytes for the first chunk).
-The client asks for the next offset (`offset += len`) until the size from the recordings list is reached. The size
-field inside the AVI header is an oversized placeholder and is not used. A chunk that does not arrive is asked for again
+The client asks for the next offset (`offset += len`) until the end of the file (see below). **The `Size` of the recordings list is not the length of the file** (it is far too small: a 180 s clip is several MB while the
+list says about 50 kB); the camera keeps delivering chunks beyond it. The real length is the RIFF size in the AVI header of
+the first chunk (u32 at file offset 4, plus 8); the download runs to that length. If the header is not usable (not a RIFF,
+0, absurdly large, for example while the clip is still being recorded) it ends at the first chunk of length 0 (end of file),
+and a hard cap of 200 MiB stops a camera that never ends. The time limit is generous (30 minutes by default; `--seconds` changes it). A chunk that does not arrive is asked for again
 (three repeats); the download fails if the camera does not deliver (exit 1). The data goes to `<out>.part`; size and the
 AVI header are checked before the file is renamed atomically, and a failed download leaves no file. An existing target
 needs `--force`. With `--dump-raw` every received datagram is also written to a file.
